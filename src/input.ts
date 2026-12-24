@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { readPads } from './gamepad';
 import { session, type ButtonName } from './session';
 
 const KEYMAP: Record<ButtonName, string[]> = {
@@ -17,7 +18,7 @@ const KEYMAP: Record<ButtonName, string[]> = {
 
 const NAMES = Object.keys(KEYMAP) as ButtonName[];
 
-/** Merges keyboard and touch buttons, and tracks "pressed this frame". */
+/** Merges keyboard, touch and gamepad buttons, and tracks "pressed this frame". */
 export class Controls {
   private keys: Record<ButtonName, Phaser.Input.Keyboard.Key[]>;
   private held = {} as Record<ButtonName, boolean>;
@@ -38,12 +39,13 @@ export class Controls {
   }
 
   update(): void {
+    const pad = readPads();
     for (const name of NAMES) {
       this.prev[name] = this.held[name];
-      this.held[name] = this.keys[name].some((k) => k.isDown) || !!session.touch[name] || !!session.touchPressed[name];
+      this.held[name] = this.keys[name].some((k) => k.isDown) || !!session.touch[name] || !!session.touchPressed[name] || !!pad.held[name];
     }
     session.touchPressed = {};
-    if (this.justDown('switch')) this.switchDir = this.sKey.isDown || session.touch.switch ? 1 : -1;
+    if (this.justDown('switch')) this.switchDir = pad.held.switch ? pad.switchDir : this.sKey.isDown || session.touch.switch ? 1 : -1;
   }
 
   isDown(b: ButtonName): boolean {

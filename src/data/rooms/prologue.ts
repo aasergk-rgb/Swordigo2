@@ -16,6 +16,7 @@ export const villageRows = grid(W_VILLAGE, 17, {
     26: 'F',
     31: 'K',
     34: 'T',
+    36: '3',
     39: 'H',
     43: 'p.p',
     49: 'g.g',
@@ -47,8 +48,8 @@ export const PROLOGUE_ROOMS: RoomDef[] = [
     area: 'haruna',
     tiles: 'village',
     bg: 'village',
-    links: { '1': { to: 'road1', at: '2' }, '2': { to: 'forest1', at: '1' } },
-    when: { '0,13': 'prologueDone' },
+    links: { '1': { to: 'road1', at: '2' }, '2': { to: 'forest1', at: '1' }, '3': { to: 'echo', at: '1', door: 'dark' } },
+    when: { '0,13': 'prologueDone', '36,13': 'boss_noxgiant' },
     signs: [
       {
         when: 'prologueDone',

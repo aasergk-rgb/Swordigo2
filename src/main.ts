@@ -6,8 +6,9 @@ import { GameScene } from './scenes/GameScene';
 import { HUDScene } from './scenes/HUDScene';
 import { TitleScene } from './scenes/TitleScene';
 import { watchInputMode } from './inputMode';
+import { sound } from './audio';
 import { ROOMS } from './data/rooms/index';
-import { session } from './session';
+import { saveGame, session } from './session';
 import { TouchOverlay } from './touchOverlay';
 
 const game = new Phaser.Game({
@@ -27,6 +28,17 @@ const game = new Phaser.Game({
 });
 
 watchInputMode();
+sound.install();
+
+// Phones close apps in the background without asking: keep the adventure when it leaves the
+// screen, unless a scene is running (its rewards would be lost) or something waits for an answer.
+function autosave(): void {
+  if (!game.scene.isActive('Game') || session.cutscene || session.data.hp <= 0) return;
+  if (session.uiBlocking && !session.menuOpen) return;
+  saveGame();
+}
+document.addEventListener('visibilitychange', () => document.hidden && autosave());
+window.addEventListener('pagehide', autosave);
 new TouchOverlay(game);
 
 // ---------------------------------------------------------------- any window shape
@@ -75,4 +87,4 @@ setInterval(applyView, 400);
 game.events.once(Phaser.Core.Events.READY, onWindowChange);
 
 // Handy for debugging and automated smoke tests.
-Object.assign(window, { __game: game, __session: session, __rooms: ROOMS });
+Object.assign(window, { __game: game, __session: session, __rooms: ROOMS, __sound: sound });

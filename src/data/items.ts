@@ -33,6 +33,8 @@ export const EQUIPMENT: Record<string, Equipment> = {
   feather: { id: 'feather', name: '羽根飾り', slot: 'charm', desc: 'ジャンプボタンを押し続けると、ゆっくり落ちる。' },
   fullMoon: { id: 'fullMoon', name: '満月の輪', slot: 'charm', desc: 'HP が満タンのとき攻撃力 +2。' },
   vigor: { id: 'vigor', name: '生命の種', slot: 'charm', price: 900, desc: '最大 HP +4。' },
+  guard: { id: 'guard', name: '師匠の鍔', slot: 'charm', desc: 'ガレンの剣の鍔。見切りの受付時間が2倍になる。' },
+  echoRing: { id: 'echoRing', name: '残響の指輪', slot: 'charm', desc: '影の回廊を越えた証。攻撃力 +4。' },
   greed: { id: 'greed', name: '欲張りの指輪', slot: 'charm', desc: '灯貨 +50%、受けるダメージ +1。' },
 };
 

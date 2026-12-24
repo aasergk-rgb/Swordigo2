@@ -1,4 +1,6 @@
 import Phaser from 'phaser';
+import { sound } from '../audio';
+import { PadPresses } from '../gamepad';
 import { session } from '../session';
 import { byMode } from '../inputMode';
 import { FONT } from '../ui';
@@ -6,7 +8,7 @@ import { FONT } from '../ui';
 const CREDITS = [
   'ルミナブレード ― 灯火の剣 ―',
   '',
-  '企画・シナリオ・プログラム・グラフィック',
+  '企画・シナリオ・プログラム・グラフィック・音楽',
   'Claude と あなた',
   '',
   'インスピレーション',
@@ -16,6 +18,10 @@ const CREDITS = [
   'Phaser 3 / TypeScript / Vite',
   '',
   'Thank you for playing!',
+  '',
+  '',
+  '……ハルナ村の灯台のとなりに、',
+  '見慣れない扉が現れたようだ。',
 ];
 
 export class EndScene extends Phaser.Scene {
@@ -24,6 +30,8 @@ export class EndScene extends Phaser.Scene {
   }
 
   create(): void {
+    sound.music('ending', 0.5);
+    this.pad = null;
     const W = this.scale.width;
     const H = this.scale.height;
     const d = session.data;
@@ -80,11 +88,23 @@ export class EndScene extends Phaser.Scene {
       this.tweens.add({ targets: credits, y: -credits.height - 20, duration: 22000 });
     });
 
-    const back = () => this.scene.start('Title');
+    const back = () => {
+      this.back = null;
+      this.scene.start('Title');
+    };
     this.time.delayedCall(3000, () => {
-      this.add.text(W - 16, H - 12, byMode('Z でタイトルへ', 'タップでタイトルへ'), { fontFamily: FONT, fontSize: '14px', color: '#9aa3c0' }).setOrigin(1, 1).setDepth(9);
+      this.add.text(W - 16, H - 12, byMode('{confirm} でタイトルへ', 'タップでタイトルへ'), { fontFamily: FONT, fontSize: '14px', color: '#9aa3c0' }).setOrigin(1, 1).setDepth(9);
       this.input.keyboard!.once('keydown-Z', back);
       this.input.once('pointerdown', back);
+      this.pad = new PadPresses();
+      this.back = back;
     });
+  }
+
+  private pad: PadPresses | null = null;
+  private back: (() => void) | null = null;
+
+  update(): void {
+    if (this.pad?.read().jump) this.back?.();
   }
 }

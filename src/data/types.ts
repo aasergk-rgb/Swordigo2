@@ -100,6 +100,10 @@ export interface GameApi {
   face(dir: 1 | -1): void;
   warp(room: string, marker: string): Promise<void>;
   startBoss(): void;
+  /** Fights beaten bosses again, one after another (the corridor of shadows). */
+  startRush(bosses: string[]): void;
+  /** The rush that just ended in victory, once. */
+  takeRushResult(): { bosses: string[]; seconds: number } | null;
   summon(kind: string, col: number, row: number): void;
   refreshRoom(): void;
   ending(): void;

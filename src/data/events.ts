@@ -4,9 +4,26 @@ import { CH2_EVENTS } from './events2';
 import { maxHp } from '../progress';
 import type { GameApi } from './types';
 
+/** Bosses in the order they were met. */
+export const RUSH_ORDER = ['wolf', 'rockqueen', 'golem', 'tempest', 'captain', 'levia', 'ignia', 'kai', 'nox', 'noxgiant'];
+
+export function clock(seconds: number): string {
+  const t = Math.floor(seconds);
+  return `${Math.floor(t / 60)}分${String(t % 60).padStart(2, '0')}秒`;
+}
+
 export const EVENTS: Record<string, (g: GameApi) => Promise<void>> = {
   // ---------------------------------------------------------------- prologue
   villageEnter: async (g) => {
+    if (g.flag('boss_noxgiant') && !g.flag('echoHint')) {
+      g.setFlag('echoHint');
+      await g.wait(500);
+      await g.say([
+        { who: '長老エルダ', text: 'お帰り、リオ。……灯台のとなりに、いつの間にか暗い扉ができておってな。' },
+        { who: '長老エルダ', text: '不思議と、嫌な気配はせん。お前を待っておるようじゃ。' },
+      ]);
+      return;
+    }
     if (!g.flag('intro')) {
       g.setFlag('intro');
       await g.wait(400);
@@ -34,6 +51,43 @@ export const EVENTS: Record<string, (g: GameApi) => Promise<void>> = {
       await g.say([{ text: '第1章　石の心臓' }]);
       g.toast('← 村の左から街道へ出られるようになった');
     }
+  },
+
+  echoEnter: async (g) => {
+    const won = g.takeRushResult();
+    if (won) {
+      await g.wait(400);
+      const time = clock(won.seconds);
+      if (won.bosses.length < RUSH_ORDER.length) {
+        await g.say([{ who: '影のこだま', text: `……見事。かかった時間は ${time}。` }]);
+        g.giveCoins(150);
+        return;
+      }
+      const best = g.save.vars.rushBest ?? 0;
+      const record = !best || won.seconds < best;
+      if (record) g.save.vars.rushBest = won.seconds;
+      await g.say([
+        { who: '影のこだま', text: '……すべての残響を、越えたのか。' },
+        { text: `連戦の記録　${time}${best ? (record ? `（これまでの記録 ${clock(best)} を更新！）` : `（最高記録 ${clock(best)}）`) : ''}` },
+      ]);
+      if (!g.flag('rushClear')) {
+        g.setFlag('rushClear');
+        await g.say([
+          { who: '影のこだま', text: '君はもう、影を恐れない。……影も、君を恐れない。' },
+          { who: '影のこだま', text: 'これを。ぼくがいた証に。' },
+        ]);
+        await g.giveEquip('echoRing');
+      } else g.giveCoins(1000);
+      return;
+    }
+    if (g.flag('echoIntro')) return;
+    g.setFlag('echoIntro');
+    await g.wait(400);
+    await g.say([
+      { text: '扉の先は、星ひとつない静かな回廊だった。' },
+      { who: '影のこだま', text: '……来たね。ぼくは、置いていかれた影。君が戦った者たちの、記憶のこだま。' },
+      { who: '影のこだま', text: 'もう一度、彼らと向き合ってみるかい？ 記憶の中の彼らは、あの時よりもずっと強い。' },
+    ]);
   },
 
   forestBossEnter: async (g) => {
@@ -69,6 +123,7 @@ export const EVENTS: Record<string, (g: GameApi) => Promise<void>> = {
       { who: 'ガレンの声', text: '欠片を……集めろ。そして……影を……' },
       { text: '森の奥で、無数の白い目が光った――。\nリオの意識は、そこで途切れた。' },
     ]);
+    await g.giveEquip('wolfFang');
     g.setFlag('prologueDone');
     g.setFlag('afterWolf');
     g.save.room = 'village';

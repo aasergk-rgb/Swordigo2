@@ -1,5 +1,8 @@
 import Phaser from 'phaser';
 import { IC } from '../art/icons';
+import { sound } from '../audio';
+import { AREA_COLORS, MAP_CELLS, MAP_H, MAP_W, mapRoom, objective } from '../data/worldMap';
+import { parseRoom } from '../world/parse';
 import { CONSUMABLES, EQUIPMENT, SHOPS, SPELLS, SPELL_ORDER, type ShopEntry } from '../data/items';
 import { ROOMS } from '../data/rooms/index';
 import type { Line } from '../data/types';
@@ -7,7 +10,7 @@ import { controlsRef } from '../input';
 import { applyLevelChoice, attackPower, buy, defense, equip, expToNext, maxHp, type StatChoice } from '../progress';
 import { EV, saveGame, session } from '../session';
 import { byMode, fmt, inputMode, onInputMode } from '../inputMode';
-import { OPACITIES, SIZES, cycle, labelOf, resetLayout, saveSettings, settings } from '../settings';
+import { OPACITIES, SIZES, VOLUMES, cycle, labelOf, resetLayout, saveSettings, settings } from '../settings';
 import { FONT } from '../ui';
 
 type Done<T = void> = (v: T) => void;
@@ -27,6 +30,8 @@ type UiTask =
       action: (i: number) => { label: string; off?: boolean } | null;
       done?: Done<number | null>;
       footer?: () => string;
+      /** Draws something in place of the rows (the map tab). */
+      draw?: (x: number, y: number, w: number, h: number) => boolean;
       tabs?: string[];
       tab?: number;
       onTab?: (t: number) => void;
@@ -58,6 +63,7 @@ const AREA_NAMES: Record<string, string> = {
   forge: '竜の炉',
   capital: '王都ルミエ',
   tower: '虚の塔',
+  echo: '影の回廊',
 };
 
 /** Screen-space UI drawn at full canvas resolution (960x540). */
@@ -84,6 +90,8 @@ export class HUDScene extends Phaser.Scene {
   private panelObjs: Phaser.GameObjects.GameObject[] = [];
   private cursor = 0;
   private scrollTop = 0;
+  private bossShown = 0;
+  private bossMax = 0;
 
   constructor() {
     super('HUD');
@@ -132,7 +140,7 @@ export class HUDScene extends Phaser.Scene {
     on(EV.area, (name: string) => this.showArea(name));
     on(EV.shop, (id: string, done?: Done) => this.openShop(id, done));
     on(EV.warp, (done: Done<string | null>) => this.openWarp(done));
-    on(EV.menu, () => this.openMenu(0));
+    on(EV.menu, (_done?: unknown, tab = 0) => this.openMenu(tab as number));
     this.spellTap = this.add
       .zone(0, 0, 130, 54)
       .setOrigin(1, 0)
@@ -144,6 +152,7 @@ export class HUDScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       session.touch = {};
       session.uiBlocking = false;
+      session.menuOpen = false;
     });
   }
 
@@ -161,6 +170,7 @@ export class HUDScene extends Phaser.Scene {
     this.dialogBox.setVisible(false);
     this.clearPanel();
     this.openedAt = this.time.now;
+    session.menuOpen = this.current?.type === 'list' && !!this.current.tabs;
     if (!this.current) session.uiBlocking = false;
     else this.show(this.current);
     (prev?.done as ((v: unknown) => void) | undefined)?.(result);
@@ -221,7 +231,9 @@ export class HUDScene extends Phaser.Scene {
     const t = this.current as Extract<UiTask, { type: 'dialog' }>;
     const full = fmt(t.lines[this.lineIndex].text);
     if (this.typed < full.length) {
+      const before = Math.floor(this.typed);
       this.typed = Math.min(full.length, this.typed + dt * 45);
+      if (Math.floor(this.typed) > before) sound.fx('talk');
       this.dialogText.setText(full.slice(0, Math.floor(this.typed)));
     }
     this.dialogMore.setVisible(this.typed >= full.length && Math.floor(this.time.now / 300) % 2 === 0);
@@ -279,7 +291,7 @@ export class HUDScene extends Phaser.Scene {
     this.panel.setVisible(true);
     this.shade();
     this.add2(this.add.text(W / 2, 110, `レベルアップ！  Lv ${session.data.level}\n伸ばす力を 1 つ選ぼう`, { fontFamily: FONT, fontSize: '32px', color: '#fff3a0', stroke: '#000', strokeThickness: 5, align: 'center' }).setOrigin(0.5));
-    this.add2(this.add.text(W / 2, H - 90, byMode('← → で選んで Z で決定', '伸ばしたい力をタップして「決定」'), { fontFamily: FONT, fontSize: '18px', color: '#dddddd' }).setOrigin(0.5));
+    this.add2(this.add.text(W / 2, H - 90, byMode('← → で選んで {confirm} で決定', '伸ばしたい力をタップして「決定」'), { fontFamily: FONT, fontSize: '18px', color: '#dddddd' }).setOrigin(0.5));
     if (inputMode.current === 'touch') this.actionButton(W - 40, H - 30, '決定', false, () => this.pickStat());
     CHOICES.forEach((c, i) => {
       // Three cards side by side, narrower on narrow screens.
@@ -300,6 +312,7 @@ export class HUDScene extends Phaser.Scene {
 
   private pickStat(): void {
     const t = this.current as Extract<UiTask, { type: 'levelup' }>;
+    sound.fx('ok');
     applyLevelChoice(session.data, CHOICES[this.cursor].key);
     this.toast(`${CHOICES[this.cursor].label} が上がった！`);
     t.count -= 1;
@@ -330,6 +343,7 @@ export class HUDScene extends Phaser.Scene {
       // The whole row is the button.
       row.setInteractive({ useHandCursor: true }).on('pointerdown', () => {
         this.cursor = i;
+        sound.fx('ok');
         this.next(i);
       });
     });
@@ -363,26 +377,27 @@ export class HUDScene extends Phaser.Scene {
     this.frame(x0, 50, w, H - 110);
     // A big close button, for fingers and mice alike.
     const close = this.add2(this.add.text(x0 + w - 16, 58, '✕', { fontFamily: FONT, fontSize: '30px', color: '#ffffff', backgroundColor: '#3a2a5a', padding: { x: 10, y: 2 } }).setOrigin(1, 0));
-    this.tappable(close, () => this.next(null), 14, 10);
+    this.tappable(close, () => this.closeList(), 14, 10);
     if (t.tabs) {
       let tabsEnd = 0;
       const step = Math.min(150, (w - 110) / t.tabs.length);
       t.tabs.forEach((name, i) => {
-        const tx = this.add2(this.add.text(x0 + 30 + i * step, 66, name, { fontFamily: FONT, fontSize: step < 130 ? '19px' : '22px', color: i === t.tab ? '#fff3a0' : '#7a82a0' }));
+        const tx = this.add2(this.add.text(x0 + 30 + i * step, 66, name, { fontFamily: FONT, fontSize: step < 72 ? '16px' : step < 130 ? '19px' : '22px', color: i === t.tab ? '#fff3a0' : '#7a82a0' }));
         tabsEnd = tx.x + tx.width;
         if (i === t.tab) this.add2(this.add.rectangle(tx.x, 96, tx.width, 3, 0xfff3a0).setOrigin(0));
         this.tappable(tx, () => t.onTab?.(i), Math.max(8, (step - tx.width) / 2), 14);
       });
-      const hint = this.add2(this.add.text(x0 + w - 70, 70, byMode('← → 切り替え  ↑↓ 選択  Z 決定  X 閉じる', 'タブで切り替え・選んで右下のボタンで決定'), { fontFamily: FONT, fontSize: '14px', color: '#9aa3c0' }).setOrigin(1, 0));
+      const hint = this.add2(this.add.text(x0 + w - 70, 70, byMode('← → 切り替え  ↑↓ 選択  {confirm} 決定  {cancel} 閉じる', 'タブで切り替え・選んで右下のボタンで決定'), { fontFamily: FONT, fontSize: '14px', color: '#9aa3c0' }).setOrigin(1, 0));
       // No room beside the tabs: the hint goes just above the panel.
       if (hint.x - hint.width < tabsEnd + 16) hint.setPosition(x0 + w, 28);
     } else {
       this.add2(this.add.text(x0 + 30, 66, t.title, { fontFamily: FONT, fontSize: '24px', color: '#fff3a0' }));
-      this.add2(this.add.text(x0 + w - 70, 70, byMode('↑↓ 選択  Z 決定  X 閉じる', '選んで右下のボタンで決定'), { fontFamily: FONT, fontSize: '14px', color: '#9aa3c0' }).setOrigin(1, 0));
+      this.add2(this.add.text(x0 + w - 70, 70, byMode('↑↓ 選択  {confirm} 決定  {cancel} 閉じる', '選んで右下のボタンで決定'), { fontFamily: FONT, fontSize: '14px', color: '#9aa3c0' }).setOrigin(1, 0));
     }
     const rows = t.build();
+    t.draw?.(x0 + 20, 106, w - 40, H - 110 - 56 - 88);
     // As many rows as fit above the description (9 at full height).
-    const perPage = Math.max(4, Math.floor((H - 262) / 34) + 1);
+    const perPage = Math.max(4, Math.floor((H - 246) / 34));
     const more = rows.length > perPage;
     if (this.cursor >= rows.length) this.cursor = Math.max(0, rows.length - 1);
     if (this.cursor < this.scrollTop) this.scrollTop = this.cursor;
@@ -400,6 +415,7 @@ export class HUDScene extends Phaser.Scene {
         if (this.cursor === i && inputMode.current !== 'touch') this.listPick();
         else {
           this.cursor = i;
+          sound.fx('move');
           this.redraw();
         }
       });
@@ -444,8 +460,16 @@ export class HUDScene extends Phaser.Scene {
     }
   }
 
+  private closeList(): void {
+    sound.fx('cancel');
+    this.next(null);
+  }
+
   private listPick(): void {
     const t = this.current as Extract<UiTask, { type: 'list' }>;
+    const act = t.action(this.cursor);
+    if (act?.off) sound.fx('error');
+    else if (act) sound.fx('ok');
     const close = t.onPick(this.cursor);
     if (close) this.next(this.cursor);
     else this.redraw();
@@ -480,6 +504,8 @@ export class HUDScene extends Phaser.Scene {
       onPick: (i) => {
         const e = entries[i];
         const r = buy(session.data, e.kind, e.id);
+        if (r === 'ok') sound.fx('buy');
+        else sound.fx('error');
         msg = r === 'ok' ? `${label(e)}を買った！` : r === 'poor' ? '灯貨が足りない' : r === 'owned' ? 'もう持っている' : 'これ以上持てない';
         if (r === 'ok' && e.kind === 'equip') msg += '（メニューで装備できる）';
         return false;
@@ -500,10 +526,85 @@ export class HUDScene extends Phaser.Scene {
     });
   }
 
-  private openMenu(tab: number): void {
+  /** The world: rooms seen so far, joined up, with what is still waiting in them. */
+  private drawMap(x: number, y: number, w: number, h: number): void {
     const d = session.data;
-    const tabs = ['装備', '持ち物', '魔法', '能力', '記録', '設定'];
-    const T = { gear: 0, items: 1, magic: 2, stats: 3, record: 4, settings: 5 };
+    const cw = w / MAP_W;
+    const ch = Math.min(h / MAP_H, cw * 1.5);
+    const top = y + (h - ch * MAP_H) / 2;
+    const g = this.add2(this.add.graphics());
+    const seen = new Set(d.visited.map(mapRoom));
+    const here = mapRoom(session.roomId);
+    const box = (id: string) => {
+      const [cx, cy, bw, bh] = MAP_CELLS[id];
+      return { x: x + cx * cw + 1, y: top + cy * ch + 1.5, w: bw * cw - 2, h: bh * ch - 3 };
+    };
+    const spot = (id: string, digit: string) => {
+      const p = parsed(id);
+      const m = p.links.find((l) => l.ch === digit)!;
+      const b = box(id);
+      return { x: b.x + ((m.col + 0.5) / p.width) * b.w, y: b.y + ((m.row + 0.5) / p.height) * b.h };
+    };
+    // Rooms glimpsed through a link from one that was visited.
+    const near = new Set<string>();
+    for (const id of seen) for (const l of Object.values(ROOMS[id]?.links ?? {})) if (!seen.has(l.to) && (l.to !== 'echo' || d.flags.boss_noxgiant)) near.add(l.to);
+    for (const id of seen)
+      for (const [digit, l] of Object.entries(ROOMS[id]?.links ?? {})) {
+        if (!seen.has(l.to) && !near.has(l.to)) continue;
+        const a = spot(id, digit);
+        const b = spot(l.to, l.at);
+        g.lineStyle(2, 0xffe8a0, seen.has(l.to) ? 0.75 : 0.35).lineBetween(a.x, a.y, b.x, b.y);
+      }
+    for (const id of near) {
+      const b = box(id);
+      g.fillStyle(0x181830, 0.9).fillRect(b.x, b.y, b.w, b.h).lineStyle(1, 0x7a82a0, 0.7).strokeRect(b.x, b.y, b.w, b.h);
+      this.add2(this.add.text(b.x + b.w / 2, b.y + b.h / 2, '？', { fontFamily: FONT, fontSize: '11px', color: '#7a82a0' }).setOrigin(0.5));
+    }
+    for (const id of seen) {
+      const r = ROOMS[id];
+      if (!r) continue;
+      const b = box(id);
+      const on = id === here;
+      g.fillStyle(AREA_COLORS[r.area], on ? 1 : 0.78).fillRect(b.x, b.y, b.w, b.h);
+      g.lineStyle(on ? 3 : 1, on ? 0xffffff : 0x000000, on ? 1 : 0.6).strokeRect(b.x, b.y, b.w, b.h);
+      // Marks, left to right: spring, beacon, boss still standing, unopened chests.
+      const marks: number[] = [];
+      const cells = r.rows.join('');
+      if (cells.includes('F')) marks.push(0x9fe6ff);
+      if (d.beacons.includes(id)) marks.push(0xffe060);
+      if (r.boss && !d.flags[`boss_${r.boss}`]) marks.push(0xff5060);
+      if (chestsLeft(id) > 0) marks.push(0xffffff);
+      const step = Math.min(9, b.w / Math.max(1, marks.length));
+      marks.forEach((c, i) => {
+        const mx = b.x + b.w / 2 + (i - (marks.length - 1) / 2) * step;
+        const my = b.y + b.h / 2;
+        g.fillStyle(0x000000, 0.75).fillRect(mx - 3.5, my - 3.5, 7, 7).fillStyle(c, 1).fillRect(mx - 2.5, my - 2.5, 5, 5);
+      });
+      if (on) {
+        const pin = this.add2(this.add.triangle(b.x + b.w / 2, b.y - 7, 0, 0, 12, 0, 6, 9, 0xffffff).setStrokeStyle(1, 0x000000));
+        this.tweens.add({ targets: pin, y: b.y - 12, yoyo: true, repeat: -1, duration: 420 });
+      }
+    }
+    // Legend, in the empty lower-left corner of the world.
+    const legend: [number, string][] = [
+      [0x9fe6ff, '灯の泉'],
+      [0xffe060, '灯台'],
+      [0xff5060, 'ボス'],
+      [0xffffff, '宝箱'],
+    ];
+    legend.forEach(([c, name], i) => {
+      const lx = x + w - 62;
+      const ly = top + ch * 7.4 + i * 15;
+      g.fillStyle(0x000000, 0.75).fillRect(lx - 1, ly + 3, 9, 9).fillStyle(c, 1).fillRect(lx + 1, ly + 5, 5, 5);
+      this.add2(this.add.text(lx + 13, ly, name, { fontFamily: FONT, fontSize: '12px', color: '#c8d0e8' }));
+    });
+  }
+
+  private openMenu(tab: number): void {
+    sound.fx('ok');
+    const d = session.data;
+    const tabs = ['装備', '持ち物', '魔法', '能力', '地図', '設定'];
+    const T = { gear: 0, items: 1, magic: 2, stats: 3, map: 4, settings: 5 };
     const slotOrder = ['sword', 'armor', 'charm'];
     const gear = () => [...d.owned].sort((a, b) => slotOrder.indexOf(EQUIPMENT[a].slot) - slotOrder.indexOf(EQUIPMENT[b].slot));
     const task: Extract<UiTask, { type: 'list' }> = {
@@ -511,7 +612,13 @@ export class HUDScene extends Phaser.Scene {
       title: 'メニュー',
       tabs,
       tab,
+      draw: (x, y, w, h) => {
+        if (task.tab !== T.map) return false;
+        this.drawMap(x, y, w, h);
+        return true;
+      },
       onTab: (t) => {
+        sound.fx('move');
         task.tab = t;
         this.cursor = 0;
         this.scrollTop = 0;
@@ -536,6 +643,7 @@ export class HUDScene extends Phaser.Scene {
             ];
             if (d.abilities.doubleJump) rows.push({ text: '跳躍のブーツ（二段ジャンプ）', icon: IC.armor });
             if (d.abilities.charge) rows.push({ text: fmt('溜め斬り（{attack} 長押し）'), icon: IC.sword });
+            if (d.abilities.parry) rows.push({ text: fmt('見切り（攻撃が当たる直前に {attack}）'), icon: IC.sword });
             const questNames: Record<string, string> = { shadowIron: '影の鉄', musicBox: 'オルゴール', scale: '竜の鱗' };
             for (const [k, n] of Object.entries(questNames)) if (d.flags[`item_${k}`] && !d.flags[`gave_${k}`]) rows.push({ text: n, icon: IC.key });
             const tabs2 = ['tablet1', 'tablet2', 'tablet3', 'tablet4'].filter((k) => d.flags[`item_${k}`]).length;
@@ -565,6 +673,10 @@ export class HUDScene extends Phaser.Scene {
           }
           case T.settings:
             return [
+              { text: `音楽：${labelOf(VOLUMES, settings.bgm)}` },
+              { text: `効果音：${labelOf(VOLUMES, settings.se)}` },
+              { text: `画面の揺れと点滅：${settings.shake ? 'オン' : 'オフ'}` },
+              { text: `ダメージの数字：${settings.numbers ? 'オン' : 'オフ'}` },
               { text: `移動ボタン：${settings.pad === 'bar' ? '◀ ▶ ボタン' : '十字キー'}` },
               { text: `ボタンの大きさ：${labelOf(SIZES, settings.size)}` },
               { text: `ボタンの濃さ：${labelOf(OPACITIES, settings.opacity)}` },
@@ -572,39 +684,40 @@ export class HUDScene extends Phaser.Scene {
               { text: '配置を元に戻す' },
               { text: 'タイトルに戻る' },
             ];
-          default: {
-            const rows: ListRow[] = [];
-            for (const [area, name] of Object.entries(AREA_NAMES)) {
-              const rooms = Object.values(ROOMS).filter((r) => r.area === area);
-              if (!rooms.length) continue;
-              const seen = rooms.filter((r) => d.visited.includes(r.id)).length;
-              if (!seen) continue;
-              const keys = d.keys[area] ? `鍵×${d.keys[area]}` : '';
-              const bk = d.bossKeys.includes(area) ? ' ボス鍵' : '';
-              rows.push({ text: name, sub: `${seen}/${rooms.length} 部屋 ${keys}${bk}` });
-            }
-            return rows;
-          }
+          default:
+            return []; // the map tab draws itself
         }
       },
       footer: () => {
         if (task.tab === 0) {
           const id = gear()[this.cursor];
-          return id ? `${EQUIPMENT[id].desc}\n${byMode('Z で装備', '「装備する」で装備')}（お守りは2つまで）` : '';
+          return id ? `${EQUIPMENT[id].desc}\n${byMode('{confirm} で装備', '「装備する」で装備')}（お守りは2つまで）` : '';
         }
         if (task.tab === T.magic) {
           const s = SPELL_ORDER[this.cursor];
           const desc = s && d.abilities[s] ? SPELLS[s].desc : '旅の先で覚えられる魔法。';
           const owned = SPELL_ORDER.filter((x) => d.abilities[x]).length;
           const how = byMode(
-            '{magic} で使う　A / S で切り替え',
+            '{magic} で使う　{switch} で切り替え',
             owned > 1 ? '「魔法」ボタンで使う　「切替」ボタンで切り替え' : '「魔法」ボタンで使う（2つ以上覚えると「切替」ボタンが出る）',
           );
           return `${desc}\n${fmt(how)}`;
         }
-        if (task.tab === T.record) return `ファイル${session.slot + 1}　　現在地：${session.roomName}　　灯台 ${d.beacons.length} か所`;
+        if (task.tab === T.map) {
+          const ids = Object.keys(MAP_CELLS);
+          const seen = new Set(d.visited.map(mapRoom));
+          const all = ids.reduce((n, id) => n + chestCells(id).length, 0);
+          const left = ids.reduce((n, id) => n + chestsLeft(id), 0);
+          const area = session.roomArea;
+          const keys = `${d.keys[area] ? `　鍵×${d.keys[area]}` : ''}${d.bossKeys.includes(area) ? '　ボス鍵' : ''}`;
+          return `次の目的：${objective(d)}\n現在地：${session.roomName}${keys}\n探索 ${seen.size}/${ids.length} 部屋　宝箱 ${all - left}/${all}　託された灯 ${d.lights.length}/12　（ファイル${session.slot + 1}）`;
+        }
         if (task.tab === T.settings) {
           return [
+            '音楽の大きさ（オフ・小・中・大）',
+            '効果音の大きさ（オフ・小・中・大）',
+            '画面の揺れや強い光が苦手なときは、オフにできます',
+            '敵に与えたダメージを数字で表示します',
             'スマホの移動ボタンを ◀ ▶ ボタンと十字キーで切り替えます。十字キーは上下・斜めも押せます',
             'スマホのボタンの大きさ（小・中・大・特大）',
             'スマホのボタンの濃さ（うすい・ふつう・こい）',
@@ -628,7 +741,7 @@ export class HUDScene extends Phaser.Scene {
           return s && d.abilities[s] ? (d.spell === s ? { label: '使用中', off: true } : { label: 'この魔法を使う' }) : null;
         }
         if (task.tab === T.stats) return i === 8 ? { label: d.easy ? 'オフにする' : 'オンにする' } : null;
-        if (task.tab === T.settings) return { label: ['切り替える', '変える', '変える', '編集する', '元に戻す', 'タイトルへ'][i] };
+        if (task.tab === T.settings) return { label: ['変える', '変える', '切り替える', '切り替える', '切り替える', '変える', '変える', '編集する', '元に戻す', 'タイトルへ'][i] };
         return null;
       },
       onPick: (i) => {
@@ -642,13 +755,17 @@ export class HUDScene extends Phaser.Scene {
           d.easy = !d.easy;
           saveGame();
         } else if (task.tab === T.settings) {
-          if (i === 0) settings.pad = settings.pad === 'bar' ? 'dpad' : 'bar';
-          else if (i === 1) settings.size = cycle(SIZES, settings.size).v;
-          else if (i === 2) settings.opacity = cycle(OPACITIES, settings.opacity).v;
-          else if (i === 3) {
+          if (i === 0) settings.bgm = cycle(VOLUMES, settings.bgm).v;
+          else if (i === 1) settings.se = cycle(VOLUMES, settings.se).v;
+          else if (i === 2) settings.shake = !settings.shake;
+          else if (i === 3) settings.numbers = !settings.numbers;
+          else if (i === 4) settings.pad = settings.pad === 'bar' ? 'dpad' : 'bar';
+          else if (i === 5) settings.size = cycle(SIZES, settings.size).v;
+          else if (i === 6) settings.opacity = cycle(OPACITIES, settings.opacity).v;
+          else if (i === 7) {
             this.queue.unshift({ type: 'edit' });
             return true;
-          } else if (i === 5) {
+          } else if (i === 9) {
             this.queue.unshift({
               type: 'choice',
               question: 'タイトルに戻りますか？\n記録すると、手に入れた物や経験はそのままで、\n次は最後に触れた灯の泉から始まります。',
@@ -658,7 +775,7 @@ export class HUDScene extends Phaser.Scene {
               },
             });
             return true;
-          } else if (i === 4) {
+          } else if (i === 8) {
             resetLayout();
             this.toast('ボタンとHP表示を元の配置に戻した');
           }
@@ -733,7 +850,10 @@ export class HUDScene extends Phaser.Scene {
     if (t.type === 'levelup') {
       if (c.justDown('left')) this.cursor = (this.cursor + 2) % 3;
       if (c.justDown('right')) this.cursor = (this.cursor + 1) % 3;
-      if (c.justDown('left') || c.justDown('right')) this.redraw();
+      if (c.justDown('left') || c.justDown('right')) {
+        sound.fx('move');
+        this.redraw();
+      }
       if (c.justDown('jump') || c.justDown('attack')) this.pickStat();
       return;
     }
@@ -741,18 +861,26 @@ export class HUDScene extends Phaser.Scene {
       const n = t.options.length;
       if (c.justDown('up')) this.cursor = (this.cursor + n - 1) % n;
       if (c.justDown('down')) this.cursor = (this.cursor + 1) % n;
-      if (c.justDown('up') || c.justDown('down')) this.redraw();
-      if (c.justDown('jump')) this.next(this.cursor);
+      if (c.justDown('up') || c.justDown('down')) {
+        sound.fx('move');
+        this.redraw();
+      }
+      if (c.justDown('jump')) {
+        sound.fx('ok');
+        this.next(this.cursor);
+      }
       return;
     }
     // Lists.
     const rows = t.build().length;
     if (c.justDown('up') && rows) {
       this.cursor = (this.cursor + rows - 1) % rows;
+      sound.fx('move');
       this.redraw();
     }
     if (c.justDown('down') && rows) {
       this.cursor = (this.cursor + 1) % rows;
+      sound.fx('move');
       this.redraw();
     }
     if (t.tabs && (c.justDown('left') || c.justDown('right'))) {
@@ -760,9 +888,10 @@ export class HUDScene extends Phaser.Scene {
       t.onTab?.(((t.tab ?? 0) + (c.justDown('right') ? 1 : n - 1)) % n);
     }
     if (c.justDown('jump') && rows) this.listPick();
-    else if (c.justDown('attack') || c.justDown('menu')) {
+    else if (c.justDown('attack') || c.justDown('menu') || (inputMode.current === 'gamepad' && c.justDown('heal'))) {
       c.eat('menu');
-      this.next(null);
+      c.eat('heal');
+      this.closeList();
     }
   }
 
@@ -835,20 +964,55 @@ export class HUDScene extends Phaser.Scene {
       if (this.spellTap.input) this.spellTap.input.enabled = false;
     }
 
-    // Boss bar.
+    // Nearly out: the edges of the screen glow red.
+    if (d.hp > 0 && d.hp <= Math.max(2, mh * 0.25)) {
+      const a = 0.2 + Math.sin(this.time.now / 220) * 0.09;
+      const H = this.scale.height;
+      const e = 46;
+      g.fillGradientStyle(0xd01030, 0xd01030, 0xd01030, 0xd01030, a, a, 0, 0).fillRect(0, 0, W, e);
+      g.fillGradientStyle(0xd01030, 0xd01030, 0xd01030, 0xd01030, 0, 0, a, a).fillRect(0, H - e, W, e);
+      g.fillGradientStyle(0xd01030, 0xd01030, 0xd01030, 0xd01030, a, 0, a, 0).fillRect(0, 0, e, H);
+      g.fillGradientStyle(0xd01030, 0xd01030, 0xd01030, 0xd01030, 0, a, 0, a).fillRect(W - e, 0, e, H);
+    }
+
+    // Boss bar; a pale strip shows what the last blows took.
     const boss = session.boss;
+    if (!boss) this.bossMax = 0;
+    else if (this.bossMax !== boss.max) {
+      this.bossMax = boss.max;
+      this.bossShown = boss.hp;
+    } else this.bossShown = Math.max(boss.hp, this.bossShown - (boss.max * this.game.loop.delta) / 3500);
     if (boss) {
       const H = this.scale.height;
       const bw = Math.min(560, W - 80);
       const x = (W - bw) / 2;
       const y = H - 48;
       g.fillStyle(0x220a0a).fillRect(x, y, bw, 16);
+      g.fillStyle(0xffe0b0).fillRect(x, y, (bw * this.bossShown) / boss.max, 16);
       g.fillStyle(0xc0304a).fillRect(x, y, (bw * boss.hp) / boss.max, 16);
       g.fillStyle(0xff8a9a).fillRect(x, y, (bw * boss.hp) / boss.max, 4);
       g.lineStyle(2, 0x000000).strokeRect(x, y, bw, 16);
       this.texts.boss.setText(boss.name).setVisible(true);
     } else this.texts.boss.setVisible(false);
   }
+}
+
+const parsedRooms = new Map<string, ReturnType<typeof parseRoom>>();
+function parsed(id: string): ReturnType<typeof parseRoom> {
+  let p = parsedRooms.get(id);
+  if (!p) parsedRooms.set(id, (p = parseRoom(ROOMS[id])));
+  return p;
+}
+
+/** Save ids of a room's chests (see GameScene.spawnObjects). */
+function chestCells(id: string): string[] {
+  return parsed(id)
+    .objects.filter((o) => 'cxhmyui'.includes(o.ch))
+    .map((o) => `${id}:${o.col},${o.row}`);
+}
+
+function chestsLeft(id: string): number {
+  return chestCells(id).filter((c) => !session.data.opened.includes(c)).length;
 }
 
 function iconFor(e: ShopEntry): number {

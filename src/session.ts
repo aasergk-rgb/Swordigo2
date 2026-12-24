@@ -22,7 +22,13 @@ export const session = {
   uiBlocking: false,
   /** True while a story scene runs or the room is changing: the menu must not open then. */
   cutscene: false,
+  /** True while the pause menu (and nothing else) is open: the world is safe to save. */
+  menuOpen: false,
+  /** Fighting remembered bosses in a row (the corridor of shadows), and the result to report. */
+  rush: null as { bosses: string[]; index: number; startedAt: number } | null,
+  rushResult: null as { bosses: string[]; seconds: number } | null,
   /** Name of the current area, shown on the map. */
+  roomId: '',
   roomName: '',
   roomArea: '',
   /** Verb for what the player can use right now ("話す", "開ける"...), or null. */

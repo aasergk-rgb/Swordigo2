@@ -1,6 +1,9 @@
 import Phaser from 'phaser';
+import { sound } from '../audio';
+import { objective } from '../data/worldMap';
+import { PadPresses } from '../gamepad';
 import { ROOMS } from '../data/rooms/index';
-import { newGame, type SaveData } from '../progress';
+import { maxHp, newGame, type SaveData } from '../progress';
 import { deleteSlot, loadSlot, saveGame, session, SLOTS } from '../session';
 import { byMode, inputMode, onInputMode } from '../inputMode';
 import { FONT } from '../ui';
@@ -20,6 +23,7 @@ type Mode =
   | { kind: 'confirm'; text: string; yes: string; run: () => void; back: Mode; backCursor: number };
 
 const CHAPTERS: [string, string][] = [
+  ['rushClear', '★★影の回廊 踏破'],
   ['boss_noxgiant', '★クリア'],
   ['ch6', '第6章'],
   ['ch5', '第5章'],
@@ -44,6 +48,8 @@ export class TitleScene extends Phaser.Scene {
   }
 
   create(): void {
+    sound.music('title', 0.8);
+    this.pad = new PadPresses();
     const W = this.scale.width;
     const H = this.scale.height;
     // Painted backdrop: the village at dusk, scaled 2x like the game.
@@ -87,6 +93,16 @@ export class TitleScene extends Phaser.Scene {
   // ================================================================ menus
 
   private k = 1;
+  private pad!: PadPresses;
+
+  update(): void {
+    const p = this.pad.read();
+    if (p.up || p.left) this.move(-1);
+    else if (p.down || p.right) this.move(1);
+    else if (p.jump || p.menu) this.rows[this.cursor]?.run();
+    else if (p.heal) this.back?.();
+  }
+
   private help!: Phaser.GameObjects.Text;
   private mode: Mode = { kind: 'main' };
   private cursor = 0;
@@ -96,6 +112,7 @@ export class TitleScene extends Phaser.Scene {
   private back: (() => void) | null = null;
 
   private setMode(mode: Mode, cursor = 0): void {
+    sound.fx(mode.kind === 'main' ? 'cancel' : 'ok');
     this.mode = mode;
     this.cursor = cursor;
     this.render();
@@ -108,14 +125,21 @@ export class TitleScene extends Phaser.Scene {
       this.cursor = (this.cursor + d + n) % n;
       if (!this.rows[this.cursor].off) break;
     }
+    sound.fx('move');
     this.render();
   }
 
   private start(slot: number, save: SaveData | null): void {
     session.slot = slot;
+    sound.fx('light');
+    sound.music(null, 0.5);
     if (save) {
       session.data = save;
+      // Rio wakes at the spring, rested.
+      save.hp = maxHp(save);
+      save.mp = save.mpMax;
       this.scene.start('Game', { room: save.room, at: 'F' });
+      this.game.events.once('ui:area', () => setTimeout(() => this.game.events.emit('ui:toast', `次の目的：${objective(save)}`), 600));
     } else {
       session.data = newGame();
       saveGame();
@@ -156,7 +180,7 @@ export class TitleScene extends Phaser.Scene {
       });
       this.setHelp(
         byMode(
-          '↑↓ で選んで Z で決定\n← →：移動　Z：ジャンプ　X：剣（長押しで溜め）　C：魔法　A/S：魔法切替　↑：話す　Q/E：回復　Esc：メニュー',
+          '↑↓ で選んで {confirm} で決定\n← →：移動　{jump}：ジャンプ　{attack}：剣（長押しで溜め）　{magic}：魔法　{switch}：魔法切替　↑：話す　{heal}・{ether}：回復　{menu}：メニュー',
           '左下の ◀ ▶ で移動、右のボタンでジャンプ・剣・魔法\n話せる相手の前では「話す」ボタンが出ます',
         ),
       );
@@ -186,7 +210,7 @@ export class TitleScene extends Phaser.Scene {
         add(this.add.text(bx, by, r.label, { fontFamily: FONT, fontSize: '22px', fontStyle: 'bold', color: on ? '#1a1030' : '#ffe8b0' }).setOrigin(0.5).setDepth(12));
         tap(bx - (pw / 2 - 40) / 2, by - 25, pw / 2 - 40, 50, r.run, 13);
       });
-      this.setHelp(byMode('← → / ↑↓ で選んで Z で決定　X でもどる', ''));
+      this.setHelp(byMode('← → / ↑↓ で選んで {confirm} で決定　{cancel} でもどる', ''));
       return;
     }
 
@@ -242,7 +266,7 @@ export class TitleScene extends Phaser.Scene {
     const onBack = this.cursor === SLOTS;
     add(this.add.text(W / 2, by + 16, (onBack ? '▶ ' : '') + 'もどる', { fontFamily: FONT, fontSize: '22px', color: onBack ? '#fff3a0' : '#c8d0e8', stroke: '#000', strokeThickness: 4 }).setOrigin(0.5, 0.5).setDepth(11));
     tap(W / 2 - 120, by - 6, 240, 44, this.back);
-    this.setHelp(byMode('↑↓ で選んで Z で決定　Delete で記録を消す　X でもどる', purpose === 'continue' ? 'ファイルをタップして続きから' : 'ファイルをタップして、はじめから'));
+    this.setHelp(byMode(`↑↓ で選んで {confirm} で決定　${inputMode.current === 'keyboard' ? 'Delete で記録を消す　' : ''}{cancel} でもどる`, purpose === 'continue' ? 'ファイルをタップして続きから' : 'ファイルをタップして、はじめから'));
   }
 
   private setHelp(text: string): void {

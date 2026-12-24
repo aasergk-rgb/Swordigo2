@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { PLAYER, SWORD, type SwingSpec } from '../config';
 import { PLAYER_FRAMES } from '../art/humanoid';
+import { sound } from '../audio';
 import type { Controls } from '../input';
 import { hasCharm } from '../progress';
 import { session } from '../session';
@@ -17,6 +18,8 @@ interface Attack {
 
 const CHARGE_TIME = 0.8;
 const CHARGE_SPEC: SwingSpec = { mult: 3, startup: 0.06, active: 0.14, total: 0.4 };
+/** Seconds after the button in which a swing turns a blow aside. */
+const PARRY_WINDOW = 0.15;
 const RIFT_TIME = 0.15;
 const RIFT_SPEED = 520;
 
@@ -53,6 +56,11 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
   private slash: Phaser.GameObjects.Image;
   private chargeGlow: Phaser.GameObjects.Image;
   private skin: 'rio' | 'nox';
+  private wasGrounded = true;
+  private wasCharged = false;
+  private fallSpeed = 0;
+  private stepT = 0;
+  private ghostT = 0;
 
   constructor(scene: Phaser.Scene, x: number, y: number, skin: 'rio' | 'nox' = 'rio') {
     super(scene, x, y, skin, 0);
@@ -104,6 +112,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     this.setAlpha(this.invuln > 0 && !this.rifting && Math.floor(this.invuln * 20) % 2 === 0 ? 0.35 : 1);
 
     const grounded = this.onGround;
+    this.updateFeedback(dt, grounded);
     if (grounded || this.inWater) {
       this.coyote = PLAYER.coyoteTime;
       this.airJumps = session.data.abilities.doubleJump ? 1 : 0;
@@ -149,6 +158,45 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     this.updateAttackInput(dt, c, grounded);
     this.updateAttack(dt);
     this.updateVisuals();
+  }
+
+  /** Whether a blow from `fromX` landing now meets the start of a swing. */
+  parries(fromX: number): boolean {
+    const a = this.attack;
+    if (!a || !session.data.abilities.parry) return false;
+    if (a.t > PARRY_WINDOW * (hasCharm(session.data, 'guard') ? 2 : 1)) return false;
+    return a.kind !== 'side' || Math.abs(fromX - this.x) < 10 || Math.sign(fromX - this.x) === this.facing;
+  }
+
+  /** Footsteps, landings and the dash trail: seen and heard, never felt. */
+  private updateFeedback(dt: number, grounded: boolean): void {
+    const body = this.arcadeBody;
+    if (grounded && !this.wasGrounded && this.fallSpeed > 150) {
+      sound.fx('land');
+      this.emitPuff();
+    }
+    this.wasGrounded = grounded;
+    this.fallSpeed = body.velocity.y;
+    const speed = Math.abs(body.velocity.x);
+    if (grounded && speed > 40 && !this.inWater) {
+      this.stepT -= dt * (speed / PLAYER.walkSpeed);
+      if (this.stepT <= 0) {
+        this.stepT = 0.27;
+        sound.fx('step');
+        if (this.dashing) this.emitPuff();
+      }
+    } else this.stepT = 0.05;
+    if (this.rifting || (this.dashing && speed > 120)) {
+      this.ghostT -= dt;
+      if (this.ghostT <= 0) {
+        this.ghostT = this.rifting ? 0.02 : 0.07;
+        const g = this.scene.add.image(this.x, this.y, this.texture.key, this.frame.name).setFlipX(this.flipX).setDepth(9);
+        g.setTintFill(0x9fe6ff).setAlpha(this.rifting ? 0.55 : 0.18);
+        this.scene.tweens.add({ targets: g, alpha: 0, duration: 220, onComplete: () => g.destroy() });
+      }
+    }
+    if (this.charged && !this.wasCharged) sound.fx('charged');
+    this.wasCharged = this.charged;
   }
 
   private updateRun(dt: number, c: Controls, now: number): void {
@@ -198,8 +246,12 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
           body.setMaxVelocity(1000, PLAYER.maxFall); // lift this frame's water speed limit
           body.setVelocityY(-PLAYER.jumpVelocity);
           this.leapT = 0.4;
+          sound.fx('splash');
           this.emitPuff();
-        } else body.setVelocityY(-190); // Swim stroke: every press pushes up.
+        } else {
+          body.setVelocityY(-190); // Swim stroke: every press pushes up.
+          sound.fx('splash');
+        }
       }
       return;
     }
@@ -209,6 +261,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
 
     if (this.jumpBuffer > 0 && this.coyote > 0) {
       body.setVelocityY(-PLAYER.jumpVelocity);
+      sound.fx('jump');
       this.coyote = 0;
       this.jumpBuffer = 0;
       this.jumpHeld = true;
@@ -218,6 +271,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
       const rising = Math.max(0, -body.velocity.y);
       body.setVelocityY(-Math.min(PLAYER.jumpVelocity * 1.05, PLAYER.doubleJumpVelocity + rising * 0.3));
       this.airJumps -= 1;
+      sound.fx('jump2');
       this.jumpBuffer = 0;
       this.jumpHeld = false;
       this.emitPuff();
@@ -274,6 +328,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
   private startAttack(kind: AttackKind, step: number, spec: SwingSpec | null): void {
     this.attack = { kind, step, spec, t: 0, id: ++this.attackSerial };
     this.comboTimer = 0;
+    sound.fx(kind === 'charge' ? 'release' : step === 3 ? 'swing3' : step === 2 || kind === 'up' ? 'swing2' : 'swing1');
     if (kind === 'charge') this.arcadeBody.setVelocityX(this.facing * 160);
   }
 
@@ -404,7 +459,10 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     else if (Math.abs(body.velocity.x) > 12) {
       this.play(`${s}_run`, true);
       this.anims.timeScale = this.dashing ? 1.5 : 1;
-    } else this.play(`${s}_idle`, true);
+    } else {
+      this.play(`${s}_idle`, true);
+      this.anims.timeScale = 1;
+    }
 
     // Charge glow grows while the slash charges.
     const charging = this.attackHeld > 0.2;

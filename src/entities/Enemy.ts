@@ -48,9 +48,9 @@ export type HitResult = 'hit' | 'killed' | 'blocked';
 
 export abstract class Enemy extends Phaser.Physics.Arcade.Sprite {
   hp: number;
-  readonly maxHp: number;
-  readonly atk: number;
-  readonly exp: number;
+  maxHp: number;
+  atk: number;
+  exp: number;
   readonly coins: number;
   dead = false;
   /** Bosses shrug off knockback and stun. */
@@ -65,6 +65,8 @@ export abstract class Enemy extends Phaser.Physics.Arcade.Sprite {
   /** Last player attack id that hit this enemy (one hit per swing). */
   lastHitBy = -1;
   protected stun = 0;
+  /** Seconds left off balance after a parry: no guard, and blows do 1.5x. */
+  stagger = 0;
   protected world: World;
   protected homeX: number;
   protected homeY: number;
@@ -110,9 +112,31 @@ export abstract class Enemy extends Phaser.Physics.Arcade.Sprite {
     return false;
   }
 
+  /** Whether touching it can be parried (weapon strikes always can). */
+  get parryable(): boolean {
+    return !this.heavy;
+  }
+
+  /** Mid-swing: a blade landing now meets its weapon, which counts as a parry. */
+  get swinging(): boolean {
+    return false;
+  }
+
+  /** Its blow was turned aside: reels back, open to attack. */
+  parried(dirX: number): void {
+    this.stagger = this.heavy ? 1.1 : 1.4;
+    this.stun = this.heavy ? 0.8 : 1.1;
+    this.arcadeBody.setVelocity(dirX * (this.heavy ? 70 : 120), this.arcadeBody.allowGravity ? -110 : 0);
+    this.onParried();
+  }
+
+  /** Drop the attack in progress. */
+  protected onParried(): void {}
+
   hurt(hit: HitInfo): HitResult {
     if (this.dead) return 'blocked';
-    if (this.blocks(hit)) {
+    if (this.stagger > 0) hit = { ...hit, damage: Math.round(hit.damage * 1.5) };
+    else if (this.blocks(hit)) {
       this.world.burst(this.x + (hit.fromX < this.x ? -8 : 8), this.y - 4, 0xc8c8d8, 4);
       return 'blocked';
     }
@@ -136,6 +160,7 @@ export abstract class Enemy extends Phaser.Physics.Arcade.Sprite {
   tick(dt: number): void {
     if (this.dead || !this.active || !this.body) return;
     this.t += dt;
+    this.stagger = Math.max(0, this.stagger - dt);
     if (this.y > this.world.roomH + 40) {
       this.fellOut();
       return;
@@ -429,6 +454,17 @@ export class Soldier extends Enemy {
     const b = this.arcadeBody;
     const x = this.facing > 0 ? b.right : b.left - 20;
     return new Phaser.Geom.Rectangle(x, b.top, 20, b.height);
+  }
+
+  get swinging(): boolean {
+    return this.mode === 'strike' && this.stun <= 0;
+  }
+
+  protected onParried(): void {
+    this.mode = 'rest';
+    this.timer = 0;
+    this.combo = 0;
+    this.play(`sol_${this.look}_idle`);
   }
 
   protected think(dt: number): void {

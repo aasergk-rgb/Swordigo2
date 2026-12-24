@@ -254,6 +254,17 @@ export const LOOKS = {
     hairStyle: 'spiky',
     glowEyes: true,
   },
+  echo: {
+    skin: '#3a2c5a',
+    hair: '#1a1230',
+    eye: '#ffffff',
+    tunic: '#4a3a7a',
+    belt: '#2a1e4a',
+    pants: '#2a1e4a',
+    boots: '#1a1230',
+    hairStyle: 'short',
+    glowEyes: true,
+  },
   elder: {
     skin: '#e8c29a',
     hair: '#d8d8d8',

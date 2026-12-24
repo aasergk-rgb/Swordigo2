@@ -1,16 +1,20 @@
 import Phaser from 'phaser';
 import { DEATH_COIN_LOSS, RENDER_SCALE, SWORD, VIEW_H, VIEW_W } from '../config';
+import { sound } from '../audio';
+import { songForBoss, songForRoom } from '../audio/music';
+import { BOSS_NAMES } from '../data/bossNames';
 import { EVENTS } from '../data/events';
 import { CONSUMABLES, EQUIPMENT, SPELL_ORDER, SPELLS } from '../data/items';
 import { NPCS } from '../data/npcs';
 import { ROOMS } from '../data/rooms/index';
 import type { GameApi, Line, NpcHandle, RoomDef } from '../data/types';
-import { BOSS_TITLES, type Boss, createBoss } from '../entities/bosses';
+import { type Boss, createBoss } from '../entities/bosses';
 import { createEnemy, type Enemy, ENEMY_KINDS, type HitInfo, type HitResult, type ShotOptions, type World } from '../entities/Enemy';
 import { Player } from '../entities/Player';
 import { Controls, controlsRef } from '../input';
 import { addExp, applyDeath, attackPower, coinGain, damageTaken, defense, giveEquipment, hasCharm, maxHp, swordDamage, takeKey, useEther, useHeal } from '../progress';
 import { EV, saveGame, session } from '../session';
+import { settings } from '../settings';
 import { FONT } from '../ui';
 import { checkCond, type Marker, parseRoom, type ParsedRoom, TI, TILE } from '../world/parse';
 
@@ -81,6 +85,9 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
   private scripting = 0; // running story scripts
   /** From a boss's fall until its story scene ends: nothing may kill Rio in between. */
   private outro = false;
+  /** This room is a fight of the corridor of shadows: no story, no exits, stronger boss. */
+  private rushing = false;
+  private lookahead = 0;
   private lastSafe = new Phaser.Math.Vector2();
   private groundedTime = 0;
   private triggered = new Set<number>();
@@ -128,9 +135,13 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     session.uiBlocking = false;
     session.cutscene = false;
     session.interactHint = null;
+    session.roomId = this.roomId;
     session.roomName = this.room.name;
     session.roomArea = this.room.area;
     const d = session.data;
+    const rush = session.rush;
+    this.rushing = !!rush && this.room.boss === rush.bosses[rush.index];
+    if (!this.rushing) session.rush = null;
     if (!d.visited.includes(this.roomId)) d.visited.push(this.roomId);
 
     this.controls = new Controls(this);
@@ -202,14 +213,25 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
 
     if (!this.scene.isActive('HUD')) this.scene.launch('HUD');
     this.scene.bringToTop('HUD');
-    this.game.events.emit(EV.area, this.room.name);
+    this.game.events.emit(EV.area, this.rushing ? `${rush!.bosses.length > 1 ? `第${rush!.index + 1}戦　` : ''}${BOSS_NAMES[this.room.boss!]}・残響` : this.room.name);
+    // A living boss waits in silence.
+    sound.music(this.boss ? null : songForRoom(this.room), 1);
 
+    this.input.keyboard!.on('keydown-M', () => {
+      if (!session.uiBlocking && !session.cutscene) this.game.events.emit(EV.menu, () => undefined, 4);
+    });
     this.input.keyboard!.on('keydown-F1', () => this.debugUnlock());
     const toTitle = (save: boolean) => this.toTitle(save);
     this.game.events.on(EV.toTitle, toTitle);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.game.events.off(EV.toTitle, toTitle));
 
-    if (this.room.onEnter) this.time.delayedCall(250, () => void this.runEvent(this.room.onEnter!));
+    if (this.rushing) {
+      this.scripting++; // nobody moves until the shadow has taken shape
+      this.time.delayedCall(1300, () => {
+        this.scripting = 0;
+        this.startBoss();
+      });
+    } else if (this.room.onEnter) this.time.delayedCall(250, () => void this.runEvent(this.room.onEnter!));
   }
 
   /** Camera size and bounds for the current view size. */
@@ -463,9 +485,16 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
         }
         case 'B': {
           const id = this.room.boss;
-          if (!id || d.flags[`boss_${id}`]) break;
+          if (!id || (d.flags[`boss_${id}`] && !this.rushing)) break;
           const b = createBoss(id, this, this, x, floor - 30);
           if (b) {
+            if (this.rushing) {
+              // Rio is far stronger now; so are the memories.
+              b.hp = b.maxHp = Math.round(260 + b.maxHp * 1.4);
+              b.atk = Math.max(6, b.atk + 2);
+              b.exp = 0;
+              b.setTint(0xb8a0ff);
+            }
             this.adopt(b);
             this.boss = b;
           }
@@ -531,7 +560,8 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
   }
 
   shoot(x: number, y: number, vx: number, vy: number, damage: number, texture: string, opts: ShotOptions = {}): void {
-    this.fire(x, y, vx, vy, damage, texture, 'enemy', opts);
+    this.fire(x, y, vx, vy, damage + (this.rushing ? 3 : 0), texture, 'enemy', opts);
+    sound.fx('shot');
   }
 
   pushPlayer(vx: number, vy: number): void {
@@ -545,7 +575,13 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
   }
 
   shake(ms: number, intensity = 0.006): void {
-    this.cameras.main.shake(ms, intensity);
+    this.quake(ms, intensity);
+    if (intensity >= 0.005) sound.fx('thud');
+  }
+
+  /** Shakes the screen without a sound of its own. */
+  private quake(ms: number, intensity: number): void {
+    if (settings.shake) this.cameras.main.shake(ms, intensity);
   }
 
   burst(x: number, y: number, tint: number, n: number): void {
@@ -630,6 +666,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
       if (this.layer.getTilesWithinWorldXY(b.x, b.y, b.width, b.height).some((t) => t.index === TI.grid)) this.player.extendRift();
     }
     for (const e of this.enemies) e.tick(dt);
+    this.updateCamera(dt);
 
     if (this.scripting === 0) {
       this.handleMenuKeys();
@@ -650,6 +687,13 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     this.updateWard();
   }
 
+  /** Shows a little more of what lies ahead. */
+  private updateCamera(dt: number): void {
+    const want = this.bossStarted ? 0 : this.player.facing * 26;
+    this.lookahead += (want - this.lookahead) * Math.min(1, dt * 2.2);
+    this.cameras.main.setFollowOffset(-this.lookahead, 10);
+  }
+
   private updateEnvironment(dt: number): void {
     const p = this.player;
     const wy = this.waterY;
@@ -661,7 +705,12 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     const surf = this.waterRect ? this.waterRect.y : null;
     this.lift = Math.max(0, this.lift - dt);
     p.waterSurface = surf;
+    const wasIn = p.inWater;
     p.inWater = surf !== null && p.arcadeBody.center.y > surf && this.lift === 0 && p.leapT === 0;
+    if (p.inWater && !wasIn && p.arcadeBody.velocity.y > 60) {
+      sound.fx('splash');
+      this.burst(p.x, surf!, 0xbff4ff, 8);
+    }
     if (this.waterLine) this.waterLine.setAlpha(0.5 + Math.sin(this.time.now / 300) * 0.2);
 
     p.wind.set(0, 0);
@@ -722,11 +771,13 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     if (c.justDown('heal')) {
       const used = useHeal(d);
       this.toast(used ? `${CONSUMABLES[used].name}を使った` : d.hp >= maxHp(d) ? 'HP は満タンだ' : '回復薬を持っていない');
+      sound.fx(used ? 'heal' : 'error');
       if (used) this.burst(this.player.x, this.player.y, 0xff8aa0, 10);
     }
     if (c.justDown('ether')) {
       const ok = useEther(d);
       this.toast(ok ? '星の粉を使った' : d.items.ether <= 0 ? '星の粉を持っていない' : 'MP は満タンだ');
+      sound.fx(ok ? 'heal' : 'error');
       if (ok) this.burst(this.player.x, this.player.y, 0x8ac0ff, 10);
     }
     if (c.justDown('switch')) {
@@ -734,6 +785,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
       if (owned.length > 1) {
         const i = owned.indexOf(d.spell);
         d.spell = owned[(i + c.switchDir + owned.length) % owned.length];
+        sound.fx('move');
         this.toast(`魔法：${SPELLS[d.spell].name}`);
       }
     }
@@ -744,11 +796,13 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     const d = session.data;
     const spell = d.spell;
     if (!d.abilities[spell]) {
+      sound.fx('error');
       this.toast('まだ魔法を覚えていない');
       return;
     }
     const cost = SPELLS[spell].cost;
     if (d.mp < cost) {
+      sound.fx('error');
       this.toast('MP が足りない');
       return;
     }
@@ -756,6 +810,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     const p = this.player;
     const f = p.facing;
     p.cast();
+    sound.fx(spell === 'bomb' ? 'bombSet' : spell);
     switch (spell) {
       case 'bolt':
         // Chest height: fits through one-tile gaps at the player's feet level + 1.
@@ -801,7 +856,8 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
 
   private explode(x: number, y: number): void {
     const d = session.data;
-    this.shake(250, 0.012);
+    this.quake(250, 0.012);
+    sound.fx('explode');
     const flash = this.add.image(x, y, 'light_warm').setBlendMode(Phaser.BlendModes.ADD).setDepth(DEPTH.fx).setScale(0.2);
     this.tweens.add({ targets: flash, scale: 0.9, alpha: 0, duration: 300, onComplete: () => flash.destroy() });
     this.burst(x, y, 0xffc040, 20);
@@ -832,6 +888,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
       if (e.dead || e.lastHitBy === p.attackId) continue;
       if (!Phaser.Geom.Intersects.RectangleToRectangle(rect, e.getBounds())) continue;
       e.lastHitBy = p.attackId;
+      if (e.swinging && p.parries(e.x)) this.parry(e);
       let dmg = swordDamage(attackPower(d), p.attackMult);
       if (e.stone && d.equip.sword === 'machete') dmg = Math.round(dmg * 1.5);
       if (e.hollow && d.equip.sword === 'luminablade') dmg *= 2;
@@ -867,12 +924,14 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     }
 
     if (connected) {
-      this.hitstopUntil = this.time.now + SWORD.hitstop;
+      const heavy = a.kind === 'charge' || a.step === 3;
+      this.hitstopUntil = Math.max(this.hitstopUntil, this.time.now + SWORD.hitstop * (heavy ? 1.8 : 1));
       if (a.kind === 'down') p.pogo();
     }
   }
 
   private reflect(pr: Projectile): void {
+    sound.fx('reflect');
     const body = pr.body as Phaser.Physics.Arcade.Body;
     pr.owner = 'player';
     pr.damage = pr.damage * SWORD.reflectMult + attackPower(session.data);
@@ -903,11 +962,14 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
       d.vars[key] = ((d.vars[key] ?? 0) + 1) % w.levels.length;
       o.img.setFrame(1);
       this.time.delayedCall(400, () => o.img.active && o.img.setFrame(0));
+      sound.fx('orb');
+      sound.fx('gate');
       this.toast('水の高さが変わった');
       return true;
     }
     if (o.lit) return false;
     o.lit = true;
+    sound.fx('orb');
     o.img.setFrame(1);
     d.opened.push(o.id);
     this.burst(o.img.x, o.img.y, 0xfff3a0, 10);
@@ -925,18 +987,61 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
       this.layer.removeTileAt(t.x, t.y);
     });
     if (fx) {
-      this.shake(200, 0.004);
+      this.quake(200, 0.004);
+      sound.fx('gate');
       this.toast('どこかで門が開いた');
     }
   }
 
   private applyHit(e: Enemy, hit: HitInfo): HitResult {
+    const body = (e as { owner?: Enemy }).owner ?? e;
+    const before = body.hp;
+    const open = e.stagger > 0;
     const res = e.hurt(hit);
-    if (res === 'blocked') return res;
-    this.burst(e.x, e.y - 4, 0xffffff, 5);
+    if (res === 'blocked') {
+      sound.fx('block');
+      return res;
+    }
+    sound.fx(res === 'killed' ? 'kill' : hit.strong || open ? 'hitStrong' : 'hit');
+    this.burst(e.x, e.y - 4, open ? 0xfff3a0 : 0xffffff, hit.strong || open ? 9 : 5);
+    this.showDamage(e, before - body.hp, hit.strong || open);
     // Parts that pass damage to their body (Nox's hands): a killing blow defeats the body.
     if (res === 'killed') this.onEnemyKilled((e as { owner?: Enemy }).owner ?? e);
     return res;
+  }
+
+  /** A number that hops off the enemy. */
+  private showDamage(e: Enemy, n: number, strong: boolean): void {
+    if (!settings.numbers || n <= 0) return;
+    const x = e.x + Phaser.Math.Between(-6, 6);
+    const y = Math.max(this.cameras.main.worldView.y + 24, e.getBounds().top - 2);
+    const t = this.add
+      .text(x, y, String(n), { fontFamily: FONT, fontSize: strong ? '13px' : '10px', fontStyle: 'bold', color: strong ? '#ffe060' : '#ffffff', stroke: '#20102a', strokeThickness: 3, resolution: 2 })
+      .setOrigin(0.5, 1)
+      .setDepth(DEPTH.dark + 1);
+    this.tweens.add({ targets: t, y: y - 14, duration: 260, ease: 'Quad.easeOut' });
+    this.tweens.add({ targets: t, alpha: 0, delay: 380, duration: 240, onComplete: () => t.destroy() });
+  }
+
+  /** Rio's swing met the blow: no harm done, and the attacker is left open. */
+  private parry(e: Enemy): void {
+    const p = this.player;
+    const d = session.data;
+    e.parried(Math.sign(e.x - p.x) || p.facing);
+    p.invuln = Math.max(p.invuln, 0.4);
+    d.mp = Math.min(d.mpMax, d.mp + 5);
+    this.hitstopUntil = this.time.now + 130;
+    const x = (p.x + e.x) / 2;
+    const y = p.y - 4;
+    sound.fx('parry');
+    this.burst(x, y, 0xfff3a0, 14);
+    const glow = this.add.image(x, y, 'light_warm').setBlendMode(Phaser.BlendModes.ADD).setDepth(DEPTH.fx).setScale(0.15);
+    this.tweens.add({ targets: glow, scale: 0.6, alpha: 0, duration: 260, onComplete: () => glow.destroy() });
+    const t = this.add
+      .text(x, y - 18, '見切り！', { fontFamily: FONT, fontSize: '12px', fontStyle: 'bold', color: '#fff3a0', stroke: '#3a2a10', strokeThickness: 3, resolution: 2 })
+      .setOrigin(0.5, 1)
+      .setDepth(DEPTH.dark + 1);
+    this.tweens.add({ targets: t, y: y - 32, alpha: 0, delay: 250, duration: 450, onComplete: () => t.destroy() });
   }
 
   private handleProjectiles(): void {
@@ -1002,14 +1107,18 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
       if (e.dead) continue;
       const strike = e.strikeRect();
       if (strike && Phaser.Geom.Intersects.RectangleToRectangle(playerRect, strike)) {
-        this.hurtPlayer(e.atk, e.x);
+        if (this.player.parries(e.x)) this.parry(e);
+        else this.hurtPlayer(e.atk, e.x);
         return;
       }
       if (!e.harmful) continue;
       const eb = e.arcadeBody;
       const r = new Phaser.Geom.Rectangle(eb.x + 2, eb.y + 2, eb.width - 4, eb.height - 3);
       if (Phaser.Geom.Intersects.RectangleToRectangle(playerRect, r)) {
-        this.hurtPlayer(e.atk, e.x);
+        // An enemy still reeling from a parry is harmless.
+        if (e.stagger > 0) continue;
+        if (e.parryable && this.player.parries(e.x)) this.parry(e);
+        else this.hurtPlayer(e.atk, e.x);
         return;
       }
     }
@@ -1033,6 +1142,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
       if (kind === 'coin') d.coins += coinGain(d, it.getData('value') as number);
       else if (kind === 'heart') d.hp = Math.min(maxHp(d), d.hp + 2);
       else if (kind === 'mp') d.mp = Math.min(d.mpMax, d.mp + 3);
+      sound.fx(kind === 'coin' ? 'coin' : 'heart');
       it.destroy();
     }
   }
@@ -1069,7 +1179,8 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     const d = session.data;
     if (this.busy) return;
     if (!this.outro) d.hp -= this.room.lava || dmg > 1 ? damageTaken(dmg, 0, d) : 1;
-    this.shake(120, 0.01);
+    this.quake(120, 0.01);
+    sound.fx('hurt');
     if (d.hp <= 0) {
       this.die();
       return;
@@ -1086,7 +1197,9 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
       for (const t of this.layer.getTilesWithinWorldXY(b.x, b.bottom, b.width, 2)) {
         if (t.index !== TI.crumble) continue;
         const key = `${t.x},${t.y}`;
-        if (!this.crumbling.has(key)) this.crumbling.set(key, 0.45);
+        if (this.crumbling.has(key)) continue;
+        this.crumbling.set(key, 0.45);
+        sound.fx('crumble');
       }
     }
     for (const [key, left] of [...this.crumbling]) {
@@ -1161,6 +1274,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
         d.hp = maxHp(d);
         d.mp = d.mpMax;
         d.room = this.roomId;
+        sound.fx('save');
         this.burst(it.img.x, it.img.y - 14, 0x9fe6ff, 16);
         this.toast(saveGame() ? '灯の泉：HP と MP が回復した。セーブしました。' : 'HP と MP が回復した（セーブに失敗）');
         break;
@@ -1168,6 +1282,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
         void this.useBeacon(it.img);
         break;
       case 'door':
+        sound.fx('door');
         this.followLink(it.marker);
         break;
       case 'chest':
@@ -1177,10 +1292,12 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
         const area = this.room.area;
         const ok = it.boss ? d.bossKeys.includes(area) : takeKey(d, area);
         if (!ok) {
+          sound.fx('error');
           this.toast(it.boss ? 'ボスの鍵がかかっている' : '鍵がかかっている（小さな鍵が必要）');
           return;
         }
         d.opened.push(it.id);
+        sound.fx('unlock');
         this.interactables = this.interactables.filter((x) => x !== it);
         this.burst(it.img.x, it.img.y, 0xf2c14e, 12);
         this.tweens.add({ targets: it.img, alpha: 0, duration: 300, onComplete: () => it.img.destroy() });
@@ -1194,6 +1311,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     const d = session.data;
     if (!d.beacons.includes(this.roomId)) {
       d.beacons.push(this.roomId);
+      sound.fx('light');
       img.play('beacon_lit');
       this.burst(img.x, img.y - 30, 0xfff3a0, 16);
       this.toast('灯台に火を灯した。灯台どうしでワープできる。');
@@ -1206,6 +1324,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
   private async openChest(chest: Extract<Interactable, { kind: 'chest' }>): Promise<void> {
     const d = session.data;
     d.opened.push(chest.id);
+    sound.fx('chest');
     chest.img.setFrame(1);
     this.interactables = this.interactables.filter((i) => i !== chest);
     this.burst(chest.img.x, chest.img.y - 8, 0xf6d743, 12);
@@ -1271,7 +1390,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     if (!boss || boss.dead) return;
     const b = boss as Boss;
     if (!this.bossStarted && !this.room.onEnter && Math.abs(this.player.x - boss.x) < 220 && this.time.now - this.entered > 600) this.startBoss();
-    if (this.bossStarted) session.boss = { name: BOSS_TITLES[this.room.boss ?? ''] ?? b.title ?? '', hp: Math.max(0, boss.hp), max: boss.maxHp };
+    if (this.bossStarted) session.boss = { name: this.rushing ? `${BOSS_NAMES[this.room.boss!]}・残響` : BOSS_NAMES[this.room.boss ?? ''] ?? b.title ?? '', hp: Math.max(0, boss.hp), max: boss.maxHp };
   }
 
   private handlePerks(dt: number): void {
@@ -1308,7 +1427,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
 
   private handleTriggers(): void {
     const t = this.room.triggers;
-    if (!t || this.scripting) return;
+    if (!t || this.scripting || this.rushing) return;
     t.forEach((tr, i) => {
       if (this.triggered.has(i)) return;
       if (this.player.x >= tr.col * TILE) {
@@ -1319,7 +1438,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
   }
 
   private handleExits(): void {
-    if (this.busy) return;
+    if (this.busy || this.rushing) return;
     if (this.bossStarted && this.boss && !this.boss.dead) return;
     const p = this.player;
     const b = p.arcadeBody;
@@ -1367,15 +1486,17 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     const d = session.data;
     d.hp -= damageTaken(atk, defense(d), d);
     p.hurt(fromX);
-    this.shake(120, 0.008);
+    sound.fx('hurt');
+    this.quake(120, 0.008);
     this.flash(0xff4040, 80);
     if (d.hp <= 0) {
-      if (this.room.boss === 'kai' && this.boss && !this.boss.dead) {
+      if (this.room.boss === 'kai' && !this.rushing && this.boss && !this.boss.dead) {
         // Rio cannot die in the duel: Kai wins and the story goes on.
         d.hp = 1;
         this.boss.dead = true;
         session.boss = null;
         this.beginOutro();
+        sound.music(null, 0.8);
         void this.runEvent('kaiWins');
         return;
       }
@@ -1389,8 +1510,18 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     session.data.hp = 0;
     session.boss = null;
     this.player.setTint(0x333333);
+    sound.music(null, 0.4);
+    sound.fx('die');
     this.cameras.main.fadeOut(800, 0, 0, 0);
     this.cameras.main.once(Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE, () => {
+      if (session.rush) {
+        // Falling to a memory costs nothing but the attempt.
+        session.rush = null;
+        applyDeath(session.data, 0);
+        this.toast('残響に敗れた……');
+        this.scene.restart({ room: 'echo', at: 'F' });
+        return;
+      }
       const lost = applyDeath(session.data, DEATH_COIN_LOSS);
       this.toast(lost > 0 ? `倒れてしまった……（灯貨を ${lost} 失った）` : '倒れてしまった……');
       this.scene.restart({ room: session.data.room, at: 'F' });
@@ -1413,6 +1544,11 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     if (isBoss) {
       const id = this.room.boss!;
       session.boss = null;
+      this.hitstopUntil = this.time.now + 260;
+      sound.fx('roar');
+      sound.music(null, 0.3);
+      // The fights that end in sorrow get no fanfare.
+      if (this.rushing || !['wolf', 'kai', 'nox', 'noxgiant'].includes(id)) this.time.delayedCall(700, () => sound.fx('victory'));
       session.data.flags[`boss_${id}`] = true;
       for (const other of this.enemies) if (other !== e && !other.dead) {
         other.dead = true;
@@ -1422,11 +1558,17 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
       this.shake(600, 0.01);
       this.flash(0xffffff, 300);
       this.beginOutro();
+      if (this.rushing) {
+        this.time.delayedCall(2600, () => this.nextRush());
+        return;
+      }
       const gen = this.generation;
       void this.giveExp(e.exp)
         .then(() => this.runEvent(`boss_${id}`))
         .then(() => {
-          if (gen === this.generation) this.outro = false;
+          if (gen !== this.generation) return;
+          this.outro = false;
+          if (!this.busy) sound.music(songForRoom(this.room), 1.5);
         });
     } else void this.giveExp(e.exp);
   }
@@ -1444,8 +1586,38 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     }
   }
 
+  /** On to the next remembered boss, or back to the corridor after the last. */
+  private nextRush(): void {
+    const r = session.rush;
+    const d = session.data;
+    if (!r || this.busy) return;
+    d.hp = Math.min(maxHp(d), Math.max(1, d.hp) + Math.ceil(maxHp(d) * 0.4));
+    d.mp = d.mpMax;
+    r.index += 1;
+    if (r.index < r.bosses.length) return this.travel(rushRoom(r.bosses[r.index]), '1');
+    session.rush = null;
+    session.rushResult = { bosses: r.bosses, seconds: d.playTime - r.startedAt };
+    this.travel('echo', 'F');
+  }
+
+  startRush(bosses: string[]): void {
+    const d = session.data;
+    session.rush = { bosses: [...bosses], index: 0, startedAt: d.playTime };
+    session.rushResult = null;
+    d.hp = maxHp(d);
+    d.mp = d.mpMax;
+    this.travel(rushRoom(bosses[0]), '1');
+  }
+
+  takeRushResult(): { bosses: string[]; seconds: number } | null {
+    const r = session.rushResult;
+    session.rushResult = null;
+    return r;
+  }
+
   private breakObject(b: { img: Phaser.GameObjects.Sprite; kind: 'pot' | 'grass' }): void {
     this.breakables = this.breakables.filter((x) => x !== b);
+    sound.fx(b.kind);
     const { x, y } = b.img.getCenter();
     this.burst(x!, y!, b.kind === 'pot' ? 0xa8643a : 0x6fd06a, 7);
     b.img.destroy();
@@ -1535,7 +1707,8 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     this.game.events.emit(EV.toast, text);
   }
 
-  banner(title: string, sub: string): Promise<void> {
+  banner(title: string, sub: string, fx: 'item' | 'light' = 'item'): Promise<void> {
+    sound.fx(fx);
     return new Promise((res) => this.game.events.emit(EV.banner, title, sub, res));
   }
 
@@ -1555,6 +1728,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
   giveExp(n: number): Promise<void> {
     const ups = addExp(session.data, n);
     if (ups <= 0) return Promise.resolve();
+    sound.fx('levelUp');
     return new Promise((res) => this.game.events.emit(EV.levelUp, ups, res));
   }
 
@@ -1580,7 +1754,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
   async giveFragment(): Promise<void> {
     session.data.fragments += 1;
     this.flash(0xffffff, 600);
-    await this.banner(`剣の欠片（${session.data.fragments}/4）`, 'ルミナブレードの欠片を取り戻した');
+    await this.banner(`剣の欠片（${session.data.fragments}/4）`, 'ルミナブレードの欠片を取り戻した', 'light');
   }
 
   async completeQuest(id: string, who: string): Promise<void> {
@@ -1589,7 +1763,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     d.lights.push(id);
     const glow = this.add.image(this.player.x, this.player.y - 30, 'light_warm').setBlendMode(Phaser.BlendModes.ADD).setDepth(DEPTH.fx).setScale(0.1);
     this.tweens.add({ targets: glow, y: this.player.y, scale: 0.4, alpha: 0, duration: 900, onComplete: () => glow.destroy() });
-    await this.banner(`託された灯（${d.lights.length}/12）`, `${who}の灯を分けてもらった`);
+    await this.banner(`託された灯（${d.lights.length}/12）`, `${who}の灯を分けてもらった`, 'light');
   }
 
   openShop(id: string): Promise<void> {
@@ -1597,6 +1771,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
   }
 
   flash(color: number, ms = 200): void {
+    if (!settings.shake) return;
     const c = Phaser.Display.Color.IntegerToColor(color);
     this.cameras.main.flash(ms, c.red, c.green, c.blue);
   }
@@ -1667,7 +1842,9 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     if (!this.boss || this.bossStarted) return;
     this.bossStarted = true;
     (this.boss as Boss).wake?.();
-    this.shake(300, 0.006);
+    this.quake(300, 0.006);
+    sound.fx('roar');
+    sound.music(songForBoss(this.room.boss ?? ''), 0.2);
   }
 
   summon(kind: string, col: number, row: number): void {
@@ -1696,6 +1873,8 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     if (save) saveGame();
     this.busy = true;
     session.boss = null;
+    session.rush = null;
+    sound.music(null, 0.4);
     this.cameras.main.fadeOut(400);
     this.cameras.main.once(Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE, () => {
       this.scene.stop('HUD');
@@ -1705,7 +1884,11 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
 
   ending(): void {
     this.busy = true;
+    // The next chapter of this file starts at home.
+    session.data.room = 'village';
+    session.data.hp = maxHp(session.data);
     saveGame();
+    sound.music(null, 1.2);
     this.cameras.main.fadeOut(1500, 255, 255, 255);
     this.cameras.main.once(Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE, () => {
       this.scene.stop('HUD');
@@ -1721,4 +1904,9 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     session.data.mp = session.data.mpMax;
     this.toast('【デバッグ】すべての能力を解放（{switch} で魔法切り替え）');
   }
+}
+
+/** The arena of a boss; every arena is entered by its link 1. */
+function rushRoom(boss: string): string {
+  return Object.values(ROOMS).find((r) => r.boss === boss)!.id;
 }

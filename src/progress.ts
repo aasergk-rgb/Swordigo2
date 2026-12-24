@@ -10,6 +10,8 @@ export interface Abilities {
   rift: boolean;
   bomb: boolean;
   ward: boolean;
+  /** Turning a blow aside by swinging just before it lands. */
+  parry: boolean;
 }
 
 export interface Equipped {
@@ -68,7 +70,7 @@ export function newGame(): SaveData {
     atk: 3,
     mag: 3,
     coins: 0,
-    abilities: { doubleJump: false, charge: false, bolt: false, rift: false, bomb: false, ward: false },
+    abilities: { doubleJump: false, charge: false, bolt: false, rift: false, bomb: false, ward: false, parry: false },
     spell: 'bolt',
     items: { potion: 1, bigPotion: 0, ether: 0 },
     owned: ['apprentice', 'cloth'],
@@ -134,6 +136,7 @@ export function maxHp(s: SaveData): number {
 /** Sword power including the equipped blade and charms. */
 export function attackPower(s: SaveData): number {
   let a = s.atk + (EQUIPMENT[s.equip.sword]?.atk ?? 0);
+  if (hasCharm(s, 'echoRing')) a += 4;
   if (hasCharm(s, 'fullMoon') && s.hp >= maxHp(s)) a += 2;
   return a;
 }
@@ -271,6 +274,14 @@ export function deserialize(raw: string | null): SaveData | null {
     // Each shard comes from one boss: repair a count that fell behind (an interrupted scene).
     const shardBosses = ['boss_golem', 'boss_tempest', 'boss_levia', 'boss_ignia'].filter((f) => out.flags[f]).length;
     out.fragments = Math.min(4, Math.max(typeof out.fragments === 'number' ? out.fragments : 0, shardBosses));
+    // Things that didn't exist yet when an older save passed the scene that gives them.
+    if (out.flags.boss_captain) out.abilities.parry = true;
+    for (const [flag, item] of [
+      ['boss_wolf', 'wolfFang'],
+      ['kaiDuelWon', 'kaiDagger'],
+      ['ch6', 'guard'],
+    ])
+      if (out.flags[flag]) giveEquipment(out, item);
     return out;
   } catch {
     return null;

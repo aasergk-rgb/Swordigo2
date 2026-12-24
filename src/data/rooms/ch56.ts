@@ -23,6 +23,32 @@ export const CH56_ROOMS: RoomDef[] = [
     onEnter: 'nightEnter',
   },
   {
+    // After the ending: fight the bosses' memories again.
+    id: 'echo',
+    name: '影の回廊',
+    area: 'echo',
+    tiles: 'tower',
+    bg: 'villageNight',
+    dark: 0.35,
+    links: { '1': { to: 'village', at: '3', door: 'dark' } },
+    npcs: { K: 'echo' },
+    items: ['greed'],
+    rows: grid(40, 17, {
+      8: row(40, { 34: 'i' }),
+      9: row(40, { 33: '---' }),
+      11: row(40, { 28: '---' }),
+      13: row(40, { 5: '1', 13: 'F', 22: 'K' }),
+    }, { leftWall: true, rightWall: true }),
+    props: [
+      { kind: 'pillar', col: 9, row: 13 },
+      { kind: 'crystalPink', col: 17, row: 13 },
+      { kind: 'statue', col: 26, row: 13 },
+      { kind: 'pillar', col: 36, row: 13 },
+    ],
+    particles: 'motes',
+    onEnter: 'echoEnter',
+  },
+  {
     id: 'capital',
     name: '王都ルミエ',
     area: 'capital',

@@ -25,6 +25,15 @@ describe('settings', () => {
     expect(parseSettings(JSON.stringify({ pad: 'joystick' })).pad).toBe('bar');
   });
 
+  it('keeps sound and effect choices, and fills them in for older settings', () => {
+    const s = parseSettings(JSON.stringify({ bgm: 0, se: 7, shake: false }));
+    expect(s.bgm).toBe(0);
+    expect(s.se).toBeLessThanOrEqual(1);
+    expect(s.shake).toBe(false);
+    expect(s.numbers).toBe(true);
+    expect(parseSettings(JSON.stringify({ pad: 'dpad' })).bgm).toBe(defaultSettings().bgm);
+  });
+
   it('cycles through the size and opacity options', () => {
     expect(cycle(SIZES, 1).v).toBe(1.15);
     expect(cycle(SIZES, 1.3).v).toBe(0.85);

@@ -1,6 +1,6 @@
-// Detects whether the player is using touch or a keyboard, and words controls to match.
+// Detects whether the player is using touch, a keyboard or a game controller, and words controls to match.
 
-export type InputMode = 'touch' | 'keyboard';
+export type InputMode = 'touch' | 'keyboard' | 'gamepad';
 
 type Listener = (mode: InputMode) => void;
 
@@ -51,6 +51,20 @@ const LABELS: Record<InputMode, Record<ControlName, string>> = {
     confirm: 'Z',
     cancel: 'X',
   },
+  gamepad: {
+    jump: 'A',
+    attack: 'X',
+    magic: 'Y',
+    switch: 'LB / RB',
+    heal: 'B',
+    ether: 'LT',
+    menu: 'START',
+    up: '↑',
+    down: '↓',
+    move: '← →',
+    confirm: 'A',
+    cancel: 'B',
+  },
   touch: {
     jump: '［ジャンプ］',
     attack: '［剣］',
@@ -76,7 +90,8 @@ export function fmt(text: string, mode: InputMode = inputMode.current): string {
   return text.replace(/\{(\w+)\}/g, (m, k: string) => (k in LABELS[mode] ? LABELS[mode][k as ControlName] : m));
 }
 
-/** Picks one of two phrasings. */
+/** Picks a phrasing for touch or for buttons; {names} in the text become the right keys (see fmt). */
 export function byMode<T>(keyboard: T, touch: T, mode: InputMode = inputMode.current): T {
-  return mode === 'touch' ? touch : keyboard;
+  const v = mode === 'touch' ? touch : keyboard;
+  return typeof v === 'string' ? (fmt(v, mode) as T) : v;
 }

@@ -1,4 +1,4 @@
-// Player settings for the on-screen controls and HUD layout. Kept apart from the save data:
+// Player settings for sound, effects, the on-screen controls and the HUD layout. Kept apart from the save data:
 // they belong to the device, not to the adventure.
 
 export type PadType = 'bar' | 'dpad';
@@ -23,6 +23,13 @@ export interface Settings {
   layout: Partial<Record<CtlId, Placed>>;
   /** HUD blocks: top-left (status) / top-right (purse) corner as a fraction of the screen. */
   hud: Partial<Record<HudId, Placed>>;
+  /** Music and sound-effect volume, 0-1. */
+  bgm: number;
+  se: number;
+  /** Screen shake and strong flashes. */
+  shake: boolean;
+  /** Damage numbers over enemies. */
+  numbers: boolean;
 }
 
 export const SIZES = [
@@ -37,10 +44,17 @@ export const OPACITIES = [
   { v: 1, label: 'こい' },
 ];
 
+export const VOLUMES = [
+  { v: 0, label: 'オフ' },
+  { v: 0.3, label: '小' },
+  { v: 0.6, label: '中' },
+  { v: 1, label: '大' },
+];
+
 const KEY = 'luminablade.settings.v1';
 
 export function defaultSettings(): Settings {
-  return { pad: 'bar', size: 1, opacity: 0.8, layout: {}, hud: {} };
+  return { pad: 'bar', size: 1, opacity: 0.8, layout: {}, hud: {}, bgm: 0.6, se: 0.6, shake: true, numbers: true };
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -58,6 +72,10 @@ export function parseSettings(text: string | null | undefined): Settings {
   if (raw.pad === 'bar' || raw.pad === 'dpad') s.pad = raw.pad;
   if (typeof raw.size === 'number') s.size = clamp(raw.size, 0.6, 1.6);
   if (typeof raw.opacity === 'number') s.opacity = clamp(raw.opacity, 0.2, 1);
+  if (typeof raw.bgm === 'number') s.bgm = clamp(raw.bgm, 0, 1);
+  if (typeof raw.se === 'number') s.se = clamp(raw.se, 0, 1);
+  if (typeof raw.shake === 'boolean') s.shake = raw.shake;
+  if (typeof raw.numbers === 'boolean') s.numbers = raw.numbers;
   const places = (o: unknown, into: Record<string, Placed>) => {
     if (!o || typeof o !== 'object') return;
     for (const [k, v] of Object.entries(o as Record<string, Placed>)) {

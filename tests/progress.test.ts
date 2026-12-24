@@ -143,3 +143,19 @@ describe('shard count repair', () => {
     expect(deserialize(serialize(s))?.fragments).toBe(1);
   });
 });
+
+describe('older saves', () => {
+  it('get what the scenes they already passed now give', async () => {
+    const { deserialize, newGame, serialize } = await import('../src/progress');
+    const s = newGame();
+    expect(deserialize(serialize(s))?.abilities.parry).toBe(false);
+    Object.assign(s.flags, { boss_wolf: true, boss_captain: true, kaiDuelWon: true, ch6: true });
+    const old = JSON.parse(serialize(s));
+    delete old.abilities.parry;
+    const d = deserialize(JSON.stringify(old))!;
+    expect(d.abilities.parry).toBe(true);
+    expect(d.owned).toEqual(expect.arrayContaining(['wolfFang', 'kaiDagger', 'guard']));
+    // Loading again adds nothing twice.
+    expect(deserialize(serialize(d))!.owned).toEqual(d.owned);
+  });
+});

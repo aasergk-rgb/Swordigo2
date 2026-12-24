@@ -2,6 +2,8 @@
 import type { NpcDef } from './types';
 import { CH2_NPCS } from './npcs2';
 import { minaMeeting } from './quests';
+import { clock, RUSH_ORDER } from './events';
+import { BOSS_NAMES } from './bossNames';
 
 const sheep = (letter: 'A' | 'B' | 'C'): NpcDef => ({
   name: '羊',
@@ -34,6 +36,27 @@ function letterOfKid(key: string): string {
 }
 
 export const NPCS: Record<string, NpcDef> = {
+  // ---------------------------------------------------------------- the corridor of shadows
+  echo: {
+    name: '影のこだま',
+    look: 'echo',
+    talk: async (g) => {
+      const best = g.save.vars.rushBest;
+      const q = `だれの記憶と向き合う？${best ? `\n（連戦の最高記録 ${clock(best)}）` : ''}`;
+      const go = await g.choose(q, ['全員と連戦する', 'ひとりを選ぶ', 'やめておく']);
+      if (go === 0) {
+        await g.say('途中で倒れたら、はじめからだよ。勝つたびに、少しだけ傷を癒してあげる。', '影のこだま');
+        g.startRush(RUSH_ORDER);
+      } else if (go === 1) {
+        for (let page = 0; ; page = 1 - page) {
+          const five = RUSH_ORDER.slice(page * 5, page * 5 + 5);
+          const k = await g.choose('だれと戦う？', [...five.map((b) => BOSS_NAMES[b] + (b === 'nox' ? '（影）' : b === 'noxgiant' ? '（深淵）' : '')), 'ほかの相手', 'やめておく']);
+          if (k < 5) return g.startRush([five[k]]);
+          if (k !== 5) return;
+        }
+      }
+    },
+  },
   // ---------------------------------------------------------------- Haruna village
   elder: {
     name: '長老エルダ',

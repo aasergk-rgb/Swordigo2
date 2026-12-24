@@ -40,6 +40,10 @@ export abstract class Boss extends Enemy {
 
   protected abstract act(dt: number): void;
 
+  protected onParried(): void {
+    this.go('idle', 0.3);
+  }
+
   protected go(state: string, time: number): void {
     this.mode = state;
     this.timer = time;
@@ -419,6 +423,10 @@ export class Tentacle extends Enemy {
 
   protected blocks(): boolean {
     return true;
+  }
+
+  get parryable(): boolean {
+    return false;
   }
 
   get harmful(): boolean {
@@ -991,16 +999,3 @@ export function createBoss(id: string, scene: Phaser.Scene, world: World, x: num
       return null;
   }
 }
-
-export const BOSS_TITLES: Record<string, string> = {
-  wolf: '影喰い狼',
-  rockqueen: '岩虫の女王',
-  golem: '岩喰いゴーレム',
-  tempest: '嵐の大鷲テンペスト',
-  captain: '沈んだ騎士長',
-  levia: '深き者レヴィア',
-  ignia: '溶岩竜イグニア',
-  kai: '影狩りカイ',
-  nox: '虚の王ノクス',
-  noxgiant: '虚の王ノクス',
-};

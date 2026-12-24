@@ -97,6 +97,11 @@ export const CH2_EVENTS: Record<string, Ev> = {
       { who: 'リオ', text: '……知らない。物心ついた時には、師匠と二人だった。' },
       { who: 'カイ', text: '…………そうか。確かめさせてもらう。いずれな。' },
     ]);
+    await g.say([
+      { who: 'カイ', text: '……ひとつだけ教えておく。ここの騎士どもは手数が多い。まともに受けるな。' },
+      { who: 'カイ', text: '刃が届く、その一瞬に合わせて剣を振れ。力はいらない。' },
+    ]);
+    await g.giveAbility('parry', '技「見切り」', '敵の攻撃が当たる直前に {attack} で剣を振ると、はじき返す。\nはじかれた敵はしばらくひるみ、受けるダメージが 1.5 倍になる。\n成功すると MP が 5 回復する。');
     g.setFlag('kaiSuspects');
   },
 
@@ -192,6 +197,8 @@ export const CH2_EVENTS: Record<string, Ev> = {
       { who: 'リオ', text: '君の家族を奪ったのは虚だ。……君じゃない。ぼくも、たぶん違う。' },
       { who: 'カイ', text: '…………甘い奴だ。' },
     ]);
+    await g.say([{ who: 'カイ', text: '持っていけ。……俺にはもう、振るう理由がない。' }]);
+    await g.giveEquip('kaiDagger');
     await g.completeQuest('kai', 'カイ');
     await EV_AFTER_DUEL(g);
   },
@@ -264,6 +271,8 @@ export const CH2_EVENTS: Record<string, Ev> = {
     if (lights.length >= 4) g.setFlag('bladeWave');
     if (lights.length >= 8) g.setFlag('regen');
     if (lights.length >= 12) g.setFlag('allies');
+    await g.say([{ text: '槌の音がやんだ。打ち直された剣のそばに、使い込まれた古い鍔がひとつ残されていた。' }]);
+    await g.giveEquip('guard');
     await g.giveEquip('luminablade');
     g.save.equip.sword = 'luminablade';
     const perks = [lights.length >= 4 ? '・溜め斬りで光の波を放つ' : '', lights.length >= 8 ? '・HP が少しずつ回復する' : '', lights.length >= 12 ? '・最後の戦いで、仲間が共に戦う' : ''].filter(Boolean);
