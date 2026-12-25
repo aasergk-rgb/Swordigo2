@@ -9,7 +9,7 @@ import type { Line } from '../data/types';
 import { controlsRef } from '../input';
 import { applyLevelChoice, attackPower, buy, defense, equip, expToNext, maxHp, type StatChoice } from '../progress';
 import { EV, saveGame, session } from '../session';
-import { byMode, fmt, inputMode, onInputMode } from '../inputMode';
+import { byMode, fmt, inputMode, label, onInputMode } from '../inputMode';
 import { OPACITIES, SIZES, VOLUMES, cycle, labelOf, resetLayout, saveSettings, settings } from '../settings';
 import { FONT } from '../ui';
 
@@ -43,6 +43,10 @@ interface ListRow {
   icon?: number;
   dim?: boolean;
 }
+
+/** The level-up cards ignore presses this long (ms), in case the player is mid-fight. */
+const LEVELUP_GUARD = 600;
+const MAP_TAB = 4;
 
 const CHOICES: { key: StatChoice; label: string; desc: string }[] = [
   { key: 'hp', label: '体力', desc: '最大HP +2' },
@@ -83,6 +87,8 @@ export class HUDScene extends Phaser.Scene {
   private dialogMore!: Phaser.GameObjects.Text;
   private lineIndex = 0;
   private typed = 0;
+  /** How long the button has been held to hurry a dialog along (ms). */
+  private skipT = 0;
 
   private panel!: Phaser.GameObjects.Container;
   /** Tap area over the selected-spell box: opens the magic tab. */
@@ -123,9 +129,9 @@ export class HUDScene extends Phaser.Scene {
       if (this.current && this.current.type !== 'dialog') this.redraw();
     });
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, off);
-    // In touch mode a tap anywhere moves the dialog on.
+    // A tap or click anywhere moves the dialog on.
     this.input.on('pointerdown', () => {
-      if (inputMode.current === 'touch' && this.current?.type === 'dialog') this.dialogAdvance();
+      if (this.current?.type === 'dialog') this.dialogAdvance();
     });
 
     const on = <A extends unknown[]>(ev: string, fn: (...a: A) => void) => {
@@ -201,7 +207,6 @@ export class HUDScene extends Phaser.Scene {
     this.dialogText = this.add.text(24, 46, '', { fontFamily: FONT, fontSize: '22px', color: '#ffffff', lineSpacing: 8, wordWrap: { width: bw - 48, useAdvancedWrap: true } });
     this.dialogMore = this.add.text(bw - 30, bh - 30, '▼', { fontFamily: FONT, fontSize: '18px', color: '#ffffff' });
     this.dialogBox = this.add.container(40, H - bh - 24, [bg, this.dialogWho, this.dialogText, this.dialogMore]).setVisible(false).setDepth(50);
-    bg.setInteractive(new Phaser.Geom.Rectangle(0, 0, bw, bh), Phaser.Geom.Rectangle.Contains).on('pointerdown', () => this.dialogAdvance());
   }
 
   private showLine(): void {
@@ -303,9 +308,10 @@ export class HUDScene extends Phaser.Scene {
       this.add2(this.add.text(x, H / 2 + 30, c.desc, { fontFamily: FONT, fontSize: '20px', color: '#cfe0ff', align: 'center' }).setOrigin(0.5));
       box.setInteractive().on('pointerdown', () => {
         this.cursor = i;
-        // Touch picks with the 決定 button; a mouse click picks at once.
+        // Touch picks with the 決定 button; a mouse click picks at once (but not a click meant
+        // for the fight that was still going on).
         if (inputMode.current === 'touch') this.redraw();
-        else this.pickStat();
+        else if (this.time.now - this.openedAt > LEVELUP_GUARD) this.pickStat();
       });
     });
   }
@@ -342,9 +348,15 @@ export class HUDScene extends Phaser.Scene {
       this.add2(this.add.text(W / 2, oy, (on ? '▶ ' : '   ') + o, { fontFamily: FONT, fontSize: '22px', color: on ? '#ffffff' : '#9aa3c0' }).setOrigin(0.5, 0));
       // The whole row is the button.
       row.setInteractive({ useHandCursor: true }).on('pointerdown', () => {
+        if (this.time.now - this.openedAt < 250) return;
         this.cursor = i;
         sound.fx('ok');
         this.next(i);
+      });
+      row.on('pointerover', () => {
+        if (inputMode.current === 'touch' || this.cursor === i) return;
+        this.cursor = i;
+        this.redraw();
       });
     });
   }
@@ -397,7 +409,7 @@ export class HUDScene extends Phaser.Scene {
     const rows = t.build();
     t.draw?.(x0 + 20, 106, w - 40, H - 110 - 56 - 88);
     // As many rows as fit above the description (9 at full height).
-    const perPage = Math.max(4, Math.floor((H - 246) / 34));
+    const perPage = Math.max(4, Math.floor((H - (t.footer || t.action(0) ? 246 : 190)) / 34));
     const more = rows.length > perPage;
     if (this.cursor >= rows.length) this.cursor = Math.max(0, rows.length - 1);
     if (this.cursor < this.scrollTop) this.scrollTop = this.cursor;
@@ -600,11 +612,93 @@ export class HUDScene extends Phaser.Scene {
     });
   }
 
+  /** The settings tab: only what matters on this device. `run` returns true to close the menu. */
+  private settingRows(): { text: string; desc: string; verb: string; run: () => boolean | void }[] {
+    const onOff = (v: boolean) => (v ? 'オン' : 'オフ');
+    const touch = inputMode.current === 'touch';
+    const rows = [
+      { text: `音楽：${labelOf(VOLUMES, settings.bgm)}`, desc: '音楽の大きさ（オフ・小・中・大）', verb: '変える', run: () => void (settings.bgm = cycle(VOLUMES, settings.bgm).v) },
+      { text: `効果音：${labelOf(VOLUMES, settings.se)}`, desc: '効果音の大きさ（オフ・小・中・大）', verb: '変える', run: () => void (settings.se = cycle(VOLUMES, settings.se).v) },
+      { text: `画面の揺れと点滅：${onOff(settings.shake)}`, desc: '画面の揺れや強い光が苦手なときは、オフにできます', verb: '切り替える', run: () => void (settings.shake = !settings.shake) },
+      { text: `ダメージの数字：${onOff(settings.numbers)}`, desc: '敵に与えたダメージを数字で表示します', verb: '切り替える', run: () => void (settings.numbers = !settings.numbers) },
+    ];
+    const add = (text: string, desc: string, verb: string, run: () => boolean | void) => rows.push({ text, desc, verb, run: run as () => undefined });
+    if (inputMode.current === 'keyboard') {
+      add(`↑・W でジャンプ：${onOff(settings.upJump)}`, 'オフにすると、↑・W は「話す・調べる」になります\n（ジャンプはスペース。オンのとき、話す・調べるは E）', '切り替える', () => void (settings.upJump = !settings.upJump));
+      if (document.fullscreenEnabled)
+        add(`全画面：${onOff(!!document.fullscreenElement)}`, '画面いっぱいに表示します', '切り替える', () => {
+          const done = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+          done.then(() => this.time.delayedCall(50, () => this.current?.type === 'list' && this.redraw())).catch(() => this.toast('全画面にできなかった'));
+        });
+    }
+    if (!touch)
+      add('操作方法を見る', 'ボタンの一覧を表示します', '見る', () => {
+        this.queue.unshift(this.helpTask());
+        return true;
+      });
+    if (touch) {
+      add(`移動ボタン：${settings.pad === 'bar' ? '◀ ▶ ボタン' : '十字キー'}`, '移動ボタンを ◀ ▶ ボタンと十字キーで切り替えます。十字キーは上下・斜めも押せます', '切り替える', () => void (settings.pad = settings.pad === 'bar' ? 'dpad' : 'bar'));
+      add(`ボタンの大きさ：${labelOf(SIZES, settings.size)}`, 'ボタンの大きさ（小・中・大・特大）', '変える', () => void (settings.size = cycle(SIZES, settings.size).v));
+      add(`ボタンの濃さ：${labelOf(OPACITIES, settings.opacity)}`, 'ボタンの濃さ（うすい・ふつう・こい）', '変える', () => void (settings.opacity = cycle(OPACITIES, settings.opacity).v));
+      add('ボタンとHP表示の配置を変える', '編集画面で、ボタンやHP表示をドラッグで動かしたり、大きさを変えたりできます', '編集する', () => {
+        this.queue.unshift({ type: 'edit' });
+        return true;
+      });
+      add('配置を元に戻す', 'ボタンとHP表示の位置・大きさを最初の状態に戻します', '元に戻す', () => {
+        resetLayout();
+        this.toast('ボタンとHP表示を元の配置に戻した');
+      });
+    }
+    add('タイトルに戻る', `タイトル画面に戻ります（ファイル${session.slot + 1}）`, 'タイトルへ', () => {
+      this.queue.unshift({
+        type: 'choice',
+        question: 'タイトルに戻りますか？\n記録すると、手に入れた物や経験はそのままで、\n次は最後に触れた灯の泉から始まります。',
+        options: ['記録してタイトルへ', '記録せずにタイトルへ', 'やめる'],
+        done: (c) => {
+          if (c === 0 || c === 1) this.game.events.emit(EV.toTitle, c === 0);
+        },
+      });
+      return true;
+    });
+    return rows;
+  }
+
+  /** The list of controls. */
+  private helpTask(): UiTask {
+    const keys = inputMode.current === 'keyboard';
+    const jump = settings.upJump ? 'スペース / W / ↑' : 'スペース';
+    const rows: ListRow[] = keys
+      ? [
+          { text: '移動 ／ ダッシュ', sub: 'A・D / ← → ／ Shift + 移動' },
+          { text: 'ジャンプ（空中でもう一度で二段）', sub: jump },
+          { text: '剣（連打で3段・長押しで溜め）', sub: '左クリック / J / X' },
+          { text: '上斬り ／ 空中で下突き', sub: 'W・↑ + 剣 ／ S・↓ + 剣' },
+          { text: '魔法', sub: '右クリック / K / C' },
+          { text: '魔法の切り替え', sub: 'ホイール / V / 1～4' },
+          { text: '話す・調べる・扉に入る', sub: settings.upJump ? 'E / F / Enter' : 'E / F / Enter / W / ↑' },
+          { text: '回復薬 ／ 星の粉（MP）', sub: 'Q ／ R' },
+          { text: '足場から降りる', sub: 'S・↓ + スペース' },
+          { text: 'メニュー ／ 地図', sub: 'Esc・Tab ／ M' },
+        ]
+      : [
+          { text: '移動（同じ方向に2回でダッシュ）', sub: '左スティック / 十字キー' },
+          { text: 'ジャンプ', sub: '{jump}' },
+          { text: '剣（連打で3段・長押しで溜め）', sub: '{attack}' },
+          { text: '上斬り ／ 空中で下突き', sub: '↑ + {attack} ／ ↓ + {attack}' },
+          { text: '魔法 ／ 切り替え', sub: '{magic} ／ {switch}' },
+          { text: '話す・調べる・扉に入る', sub: '↑' },
+          { text: '回復薬 ／ 星の粉（MP）', sub: '{heal} ／ {ether}' },
+          { text: '足場から降りる', sub: '↓ + {jump}' },
+          { text: 'メニュー', sub: '{menu}' },
+        ];
+    return { type: 'list', title: '操作方法', build: () => rows, action: () => null, onPick: () => false };
+  }
+
   private openMenu(tab: number): void {
     sound.fx('ok');
     const d = session.data;
     const tabs = ['装備', '持ち物', '魔法', '能力', '地図', '設定'];
-    const T = { gear: 0, items: 1, magic: 2, stats: 3, map: 4, settings: 5 };
+    const T = { gear: 0, items: 1, magic: 2, stats: 3, map: MAP_TAB, settings: 5 };
     const slotOrder = ['sword', 'armor', 'charm'];
     const gear = () => [...d.owned].sort((a, b) => slotOrder.indexOf(EQUIPMENT[a].slot) - slotOrder.indexOf(EQUIPMENT[b].slot));
     const task: Extract<UiTask, { type: 'list' }> = {
@@ -672,18 +766,7 @@ export class HUDScene extends Phaser.Scene {
             ];
           }
           case T.settings:
-            return [
-              { text: `音楽：${labelOf(VOLUMES, settings.bgm)}` },
-              { text: `効果音：${labelOf(VOLUMES, settings.se)}` },
-              { text: `画面の揺れと点滅：${settings.shake ? 'オン' : 'オフ'}` },
-              { text: `ダメージの数字：${settings.numbers ? 'オン' : 'オフ'}` },
-              { text: `移動ボタン：${settings.pad === 'bar' ? '◀ ▶ ボタン' : '十字キー'}` },
-              { text: `ボタンの大きさ：${labelOf(SIZES, settings.size)}` },
-              { text: `ボタンの濃さ：${labelOf(OPACITIES, settings.opacity)}` },
-              { text: 'ボタンとHP表示の配置を変える' },
-              { text: '配置を元に戻す' },
-              { text: 'タイトルに戻る' },
-            ];
+            return this.settingRows().map((r) => ({ text: r.text }));
           default:
             return []; // the map tab draws itself
         }
@@ -713,18 +796,7 @@ export class HUDScene extends Phaser.Scene {
           return `次の目的：${objective(d)}\n現在地：${session.roomName}${keys}\n探索 ${seen.size}/${ids.length} 部屋　宝箱 ${all - left}/${all}　託された灯 ${d.lights.length}/12　（ファイル${session.slot + 1}）`;
         }
         if (task.tab === T.settings) {
-          return [
-            '音楽の大きさ（オフ・小・中・大）',
-            '効果音の大きさ（オフ・小・中・大）',
-            '画面の揺れや強い光が苦手なときは、オフにできます',
-            '敵に与えたダメージを数字で表示します',
-            'スマホの移動ボタンを ◀ ▶ ボタンと十字キーで切り替えます。十字キーは上下・斜めも押せます',
-            'スマホのボタンの大きさ（小・中・大・特大）',
-            'スマホのボタンの濃さ（うすい・ふつう・こい）',
-            '編集画面で、ボタンやHP表示をドラッグで動かしたり、大きさを変えたりできます',
-            'ボタンとHP表示の位置・大きさを最初の状態に戻します',
-            `タイトル画面に戻ります（ファイル${session.slot + 1}）`,
-          ][this.cursor] ?? '';
+          return this.settingRows()[this.cursor]?.desc ?? '';
         }
         return '';
       },
@@ -741,7 +813,7 @@ export class HUDScene extends Phaser.Scene {
           return s && d.abilities[s] ? (d.spell === s ? { label: '使用中', off: true } : { label: 'この魔法を使う' }) : null;
         }
         if (task.tab === T.stats) return i === 8 ? { label: d.easy ? 'オフにする' : 'オンにする' } : null;
-        if (task.tab === T.settings) return { label: ['変える', '変える', '切り替える', '切り替える', '切り替える', '変える', '変える', '編集する', '元に戻す', 'タイトルへ'][i] };
+        if (task.tab === T.settings) return { label: this.settingRows()[i]?.verb ?? '' };
         return null;
       },
       onPick: (i) => {
@@ -755,31 +827,9 @@ export class HUDScene extends Phaser.Scene {
           d.easy = !d.easy;
           saveGame();
         } else if (task.tab === T.settings) {
-          if (i === 0) settings.bgm = cycle(VOLUMES, settings.bgm).v;
-          else if (i === 1) settings.se = cycle(VOLUMES, settings.se).v;
-          else if (i === 2) settings.shake = !settings.shake;
-          else if (i === 3) settings.numbers = !settings.numbers;
-          else if (i === 4) settings.pad = settings.pad === 'bar' ? 'dpad' : 'bar';
-          else if (i === 5) settings.size = cycle(SIZES, settings.size).v;
-          else if (i === 6) settings.opacity = cycle(OPACITIES, settings.opacity).v;
-          else if (i === 7) {
-            this.queue.unshift({ type: 'edit' });
-            return true;
-          } else if (i === 9) {
-            this.queue.unshift({
-              type: 'choice',
-              question: 'タイトルに戻りますか？\n記録すると、手に入れた物や経験はそのままで、\n次は最後に触れた灯の泉から始まります。',
-              options: ['記録してタイトルへ', '記録せずにタイトルへ', 'やめる'],
-              done: (c) => {
-                if (c === 0 || c === 1) this.game.events.emit(EV.toTitle, c === 0);
-              },
-            });
-            return true;
-          } else if (i === 8) {
-            resetLayout();
-            this.toast('ボタンとHP表示を元の配置に戻した');
-          }
+          const close = this.settingRows()[i]?.run();
           saveSettings();
+          return !!close;
         }
         return false;
       },
@@ -839,12 +889,22 @@ export class HUDScene extends Phaser.Scene {
     if (t.type === 'edit') return;
     if (t.type === 'dialog') {
       this.updateDialog(delta / 1000);
-      if (ready && c && (c.justDown('jump') || c.justDown('attack') || c.justDown('up'))) this.dialogAdvance();
+      if (ready && c && (c.justDown('confirm') || c.justDown('attack') || c.justDown('interact'))) {
+        this.skipT = 0;
+        this.dialogAdvance();
+      } else if (ready && c && (c.isDown('confirm') || c.isDown('interact'))) {
+        // Kept down: the talk runs on quickly.
+        this.skipT += delta;
+        if (this.skipT > 600) {
+          this.skipT -= 110;
+          this.dialogAdvance();
+        }
+      } else this.skipT = 0;
       return;
     }
     if (!ready || !c) return;
     if (t.type === 'banner') {
-      if (this.time.now - this.openedAt > 400 && (c.justDown('jump') || c.justDown('attack') || c.justDown('menu'))) this.next();
+      if (this.time.now - this.openedAt > 400 && (c.justDown('confirm') || c.justDown('attack') || c.justDown('interact') || c.justDown('menu'))) this.next();
       return;
     }
     if (t.type === 'levelup') {
@@ -854,7 +914,8 @@ export class HUDScene extends Phaser.Scene {
         sound.fx('move');
         this.redraw();
       }
-      if (c.justDown('jump') || c.justDown('attack')) this.pickStat();
+      // Not the attack button, nor a press from the fight that just ended.
+      if (c.justDown('confirm') && this.time.now - this.openedAt > LEVELUP_GUARD) this.pickStat();
       return;
     }
     if (t.type === 'choice') {
@@ -865,7 +926,7 @@ export class HUDScene extends Phaser.Scene {
         sound.fx('move');
         this.redraw();
       }
-      if (c.justDown('jump')) {
+      if (c.justDown('confirm')) {
         sound.fx('ok');
         this.next(this.cursor);
       }
@@ -873,13 +934,14 @@ export class HUDScene extends Phaser.Scene {
     }
     // Lists.
     const rows = t.build().length;
-    if (c.justDown('up') && rows) {
-      this.cursor = (this.cursor + rows - 1) % rows;
+    const step = (c.justDown('up') ? -1 : 0) + (c.justDown('down') ? 1 : 0);
+    if (step && rows) {
+      this.cursor = (this.cursor + step + rows) % rows;
       sound.fx('move');
       this.redraw();
-    }
-    if (c.justDown('down') && rows) {
-      this.cursor = (this.cursor + 1) % rows;
+    } else if (c.wheel && rows) {
+      // The wheel stops at the ends.
+      this.cursor = Phaser.Math.Clamp(this.cursor + c.wheel, 0, rows - 1);
       sound.fx('move');
       this.redraw();
     }
@@ -887,10 +949,16 @@ export class HUDScene extends Phaser.Scene {
       const n = t.tabs.length;
       t.onTab?.(((t.tab ?? 0) + (c.justDown('right') ? 1 : n - 1)) % n);
     }
-    if (c.justDown('jump') && rows) this.listPick();
-    else if (c.justDown('attack') || c.justDown('menu') || (inputMode.current === 'gamepad' && c.justDown('heal'))) {
-      c.eat('menu');
-      c.eat('heal');
+    if (t.tabs && c.justDown('map')) {
+      // M opens the map, and closes it again.
+      c.eat('map');
+      if (t.tab === MAP_TAB) this.closeList();
+      else t.onTab?.(MAP_TAB);
+      return;
+    }
+    if (c.justDown('confirm') && rows) this.listPick();
+    else if (c.justDown('cancel') || c.justDown('menu')) {
+      for (const b of ['menu', 'cancel', 'heal'] as const) c.eat(b);
       this.closeList();
     }
   }
@@ -958,7 +1026,7 @@ export class HUDScene extends Phaser.Scene {
       icon(R - 36, py + 88, IC[d.spell], 2);
       this.spellTap.setPosition(R - 8, py + 62).setActive(true);
       if (this.spellTap.input) this.spellTap.input.enabled = true;
-      this.texts.spell.setPosition(R - 64, py + 76).setText(`${SPELLS[d.spell].name}\nMP ${SPELLS[d.spell].cost}`).setVisible(true);
+      this.texts.spell.setPosition(R - 64, py + 76).setText(`${SPELLS[d.spell].name}\nMP ${SPELLS[d.spell].cost}${inputMode.current === 'keyboard' ? `\n${label('magic')}` : ''}`).setVisible(true);
     } else {
       this.texts.spell.setVisible(false);
       if (this.spellTap.input) this.spellTap.input.enabled = false;

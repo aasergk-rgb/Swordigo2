@@ -6,6 +6,7 @@ import { GameScene } from './scenes/GameScene';
 import { HUDScene } from './scenes/HUDScene';
 import { TitleScene } from './scenes/TitleScene';
 import { watchInputMode } from './inputMode';
+import { watchKeys } from './keyboard';
 import { sound } from './audio';
 import { ROOMS } from './data/rooms/index';
 import { saveGame, session } from './session';
@@ -28,6 +29,7 @@ const game = new Phaser.Game({
 });
 
 watchInputMode();
+watchKeys();
 sound.install();
 
 // Phones close apps in the background without asking: keep the adventure when it leaves the

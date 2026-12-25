@@ -30,6 +30,8 @@ export interface Settings {
   shake: boolean;
   /** Damage numbers over enemies. */
   numbers: boolean;
+  /** ↑ and W jump (otherwise they talk and open doors, as they used to). */
+  upJump: boolean;
 }
 
 export const SIZES = [
@@ -54,7 +56,7 @@ export const VOLUMES = [
 const KEY = 'luminablade.settings.v1';
 
 export function defaultSettings(): Settings {
-  return { pad: 'bar', size: 1, opacity: 0.8, layout: {}, hud: {}, bgm: 0.6, se: 0.6, shake: true, numbers: true };
+  return { pad: 'bar', size: 1, opacity: 0.8, layout: {}, hud: {}, bgm: 0.6, se: 0.6, shake: true, numbers: true, upJump: true };
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -76,6 +78,7 @@ export function parseSettings(text: string | null | undefined): Settings {
   if (typeof raw.se === 'number') s.se = clamp(raw.se, 0, 1);
   if (typeof raw.shake === 'boolean') s.shake = raw.shake;
   if (typeof raw.numbers === 'boolean') s.numbers = raw.numbers;
+  if (typeof raw.upJump === 'boolean') s.upJump = raw.upJump;
   const places = (o: unknown, into: Record<string, Placed>) => {
     if (!o || typeof o !== 'object') return;
     for (const [k, v] of Object.entries(o as Record<string, Placed>)) {

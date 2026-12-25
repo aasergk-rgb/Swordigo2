@@ -3,6 +3,7 @@ import { sound } from '../audio';
 import { PadPresses } from '../gamepad';
 import { session } from '../session';
 import { byMode } from '../inputMode';
+import { KEYMAP } from '../keyboard';
 import { FONT } from '../ui';
 
 const CREDITS = [
@@ -94,7 +95,7 @@ export class EndScene extends Phaser.Scene {
     };
     this.time.delayedCall(3000, () => {
       this.add.text(W - 16, H - 12, byMode('{confirm} でタイトルへ', 'タップでタイトルへ'), { fontFamily: FONT, fontSize: '14px', color: '#9aa3c0' }).setOrigin(1, 1).setDepth(9);
-      this.input.keyboard!.once('keydown-Z', back);
+      this.input.keyboard!.on('keydown', (e: KeyboardEvent) => KEYMAP.confirm.includes(e.code) && this.back?.());
       this.input.once('pointerdown', back);
       this.pad = new PadPresses();
       this.back = back;

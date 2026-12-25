@@ -3,7 +3,7 @@ import { SAVE_KEY } from './config';
 import type { Line } from './data/types';
 import { deserialize, newGame, serialize, type SaveData } from './progress';
 
-export type ButtonName = 'left' | 'right' | 'up' | 'down' | 'jump' | 'attack' | 'magic' | 'heal' | 'ether' | 'switch' | 'menu';
+export type ButtonName = 'left' | 'right' | 'up' | 'down' | 'jump' | 'attack' | 'magic' | 'heal' | 'ether' | 'switch' | 'menu' | 'dash' | 'interact' | 'map' | 'confirm' | 'cancel';
 
 export interface BossBar {
   name: string;

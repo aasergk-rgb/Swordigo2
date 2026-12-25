@@ -6,6 +6,7 @@ import { ROOMS } from '../data/rooms/index';
 import { maxHp, newGame, type SaveData } from '../progress';
 import { deleteSlot, loadSlot, saveGame, session, SLOTS } from '../session';
 import { byMode, inputMode, onInputMode } from '../inputMode';
+import { KEYMAP } from '../keyboard';
 import { FONT } from '../ui';
 
 interface Row {
@@ -80,11 +81,15 @@ export class TitleScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, off);
 
     const kb = this.input.keyboard!;
-    kb.on('keydown-UP', () => this.move(-1));
-    kb.on('keydown-DOWN', () => this.move(1));
-    for (const key of ['Z', 'SPACE', 'ENTER']) kb.on(`keydown-${key}`, () => this.rows[this.cursor]?.run());
-    for (const key of ['X', 'ESC', 'BACKSPACE']) kb.on(`keydown-${key}`, () => this.back?.());
-    kb.on('keydown-DELETE', () => this.rows[this.cursor]?.del?.());
+    kb.on('keydown', (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (['ArrowUp', 'KeyW', 'ArrowLeft', 'KeyA'].includes(e.code)) this.move(-1);
+      else if (['ArrowDown', 'KeyS', 'ArrowRight', 'KeyD'].includes(e.code)) this.move(1);
+      else if (e.repeat) return;
+      else if (KEYMAP.confirm.includes(e.code)) this.rows[this.cursor]?.run();
+      else if (KEYMAP.cancel.includes(e.code)) this.back?.();
+      else if (e.code === 'Delete') this.rows[this.cursor]?.del?.();
+    });
     this.mode = { kind: 'main' };
     this.cursor = 0;
     this.render();
@@ -180,7 +185,9 @@ export class TitleScene extends Phaser.Scene {
       });
       this.setHelp(
         byMode(
-          '↑↓ で選んで {confirm} で決定\n← →：移動　{jump}：ジャンプ　{attack}：剣（長押しで溜め）　{magic}：魔法　{switch}：魔法切替　↑：話す　{heal}・{ether}：回復　{menu}：メニュー',
+          inputMode.current === 'keyboard'
+            ? '↑↓ で選んで Enter で決定\nA・D / ← →：移動　スペース / W / ↑：ジャンプ　Shift：ダッシュ\n左クリック / X：剣　右クリック / C：魔法　E：話す・調べる　Esc：メニュー'
+            : '↑↓ で選んで {confirm} で決定\n← →：移動　{jump}：ジャンプ　{attack}：剣（長押しで溜め）　{magic}：魔法　{switch}：魔法切替　↑：話す　{heal}・{ether}：回復　{menu}：メニュー',
           '左下の ◀ ▶ で移動、右のボタンでジャンプ・剣・魔法\n話せる相手の前では「話す」ボタンが出ます',
         ),
       );

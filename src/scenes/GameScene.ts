@@ -12,6 +12,7 @@ import { type Boss, createBoss } from '../entities/bosses';
 import { createEnemy, type Enemy, ENEMY_KINDS, type HitInfo, type HitResult, type ShotOptions, type World } from '../entities/Enemy';
 import { Player } from '../entities/Player';
 import { Controls, controlsRef } from '../input';
+import { inputMode, label } from '../inputMode';
 import { addExp, applyDeath, attackPower, coinGain, damageTaken, defense, giveEquipment, hasCharm, maxHp, swordDamage, takeKey, useEther, useHeal } from '../progress';
 import { EV, saveGame, session } from '../session';
 import { settings } from '../settings';
@@ -52,6 +53,8 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
   private layer!: Phaser.Tilemaps.TilemapLayer;
   private controls!: Controls;
   private enemies: Enemy[] = [];
+  /** Called up by a story scene, which waits until they are beaten. */
+  private summoned: Enemy[] = [];
   private enemyGroup!: Phaser.Physics.Arcade.Group;
   private projectiles!: Phaser.Physics.Arcade.Group;
   private pickups!: Phaser.Physics.Arcade.Group;
@@ -64,6 +67,8 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
   private lightSources: { x: () => number; y: () => number; r: number; flicker?: boolean }[] = [];
   private bgLayers: { img: Phaser.GameObjects.TileSprite; f: number }[] = [];
   private prompt!: Phaser.GameObjects.Image;
+  /** On a keyboard: which key does what ("E 話す"). */
+  private promptKey!: Phaser.GameObjects.Text;
   private darkRT: Phaser.GameObjects.RenderTexture | null = null;
   private lightStamp!: Phaser.GameObjects.Image;
   private waterRect: Phaser.GameObjects.Rectangle | null = null;
@@ -110,6 +115,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     this.room = ROOMS[this.roomId];
     this.parsed = parseRoom(this.room);
     this.enemies = [];
+    this.summoned = [];
     this.breakables = [];
     this.interactables = [];
     this.npcSprites.clear();
@@ -144,7 +150,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     if (!this.rushing) session.rush = null;
     if (!d.visited.includes(this.roomId)) d.visited.push(this.roomId);
 
-    this.controls = new Controls(this);
+    this.controls = new Controls();
     controlsRef.current = this.controls;
 
     const w = this.roomW;
@@ -200,6 +206,11 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     );
 
     this.prompt = this.add.image(0, 0, 'prompt').setDepth(DEPTH.fx).setVisible(false);
+    this.promptKey = this.add
+      .text(0, 0, '', { fontFamily: FONT, fontSize: '9px', fontStyle: 'bold', color: '#ffffff', backgroundColor: '#1a1030d8', padding: { x: 4, y: 2 }, resolution: 3 })
+      .setOrigin(0.5, 1)
+      .setDepth(DEPTH.dark + 1)
+      .setVisible(false);
     this.lightStamp = this.make.image({ key: 'light', add: false });
     this.buildEnvironment();
 
@@ -217,9 +228,6 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     // A living boss waits in silence.
     sound.music(this.boss ? null : songForRoom(this.room), 1);
 
-    this.input.keyboard!.on('keydown-M', () => {
-      if (!session.uiBlocking && !session.cutscene) this.game.events.emit(EV.menu, () => undefined, 4);
-    });
     this.input.keyboard!.on('keydown-F1', () => this.debugUnlock());
     const toTitle = (save: boolean) => this.toTitle(save);
     this.game.events.on(EV.toTitle, toTitle);
@@ -649,6 +657,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     if (!frozen && world.isPaused) world.resume();
     if (frozen) {
       this.prompt.setVisible(false);
+      this.promptKey.setVisible(false);
       session.interactHint = null;
       this.anims.pauseAll();
       return;
@@ -768,6 +777,11 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
       this.game.events.emit(EV.menu, () => undefined);
       return;
     }
+    if (c.justDown('map')) {
+      c.eat('map');
+      this.game.events.emit(EV.menu, () => undefined, 4);
+      return;
+    }
     if (c.justDown('heal')) {
       const used = useHeal(d);
       this.toast(used ? `${CONSUMABLES[used].name}を使った` : d.hp >= maxHp(d) ? 'HP は満タンだ' : '回復薬を持っていない');
@@ -780,14 +794,15 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
       sound.fx(ok ? 'heal' : 'error');
       if (ok) this.burst(this.player.x, this.player.y, 0x8ac0ff, 10);
     }
-    if (c.justDown('switch')) {
-      const owned = SPELL_ORDER.filter((s) => d.abilities[s]);
-      if (owned.length > 1) {
-        const i = owned.indexOf(d.spell);
-        d.spell = owned[(i + c.switchDir + owned.length) % owned.length];
-        sound.fx('move');
-        this.toast(`魔法：${SPELLS[d.spell].name}`);
-      }
+    const owned = SPELL_ORDER.filter((s) => d.abilities[s]);
+    let spell = d.spell;
+    if (c.justDown('switch') && owned.length > 1) spell = owned[(owned.indexOf(spell) + c.switchDir + owned.length) % owned.length];
+    const picked = SPELL_ORDER[c.spellKey];
+    if (picked && d.abilities[picked]) spell = picked;
+    if (spell !== d.spell) {
+      d.spell = spell;
+      sound.fx('move');
+      this.toast(`魔法：${SPELLS[spell].name}`);
     }
   }
 
@@ -1236,6 +1251,7 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
     }
     if (!near || !p.onGround) {
       this.prompt.setVisible(false);
+      this.promptKey.setVisible(false);
       session.interactHint = null;
       return;
     }
@@ -1249,9 +1265,13 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
       lock: '開ける',
     }[near.kind];
     const top = near.kind === 'lock' ? near.img.y - 22 : (near.img as Phaser.GameObjects.Sprite).getTopCenter().y!;
-    this.prompt.setVisible(true).setPosition(near.img.x, top - 8 + Math.sin(this.time.now / 150) * 1.5);
-    if (!this.controls.justDown('up')) return;
-    this.controls.eat('up');
+    const bob = Math.sin(this.time.now / 150) * 1.5;
+    const keys = inputMode.current === 'keyboard';
+    this.prompt.setVisible(!keys).setPosition(near.img.x, top - 8 + bob);
+    this.promptKey.setVisible(keys);
+    if (keys) this.promptKey.setPosition(near.img.x, top - 3 + bob).setText(`${label('interact')}  ${session.interactHint}`);
+    if (!this.controls.justDown('interact')) return;
+    this.controls.eat('interact');
     p.arcadeBody.setVelocityX(0);
     this.interact(near);
   }
@@ -1849,14 +1869,18 @@ export class GameScene extends Phaser.Scene implements World, GameApi {
 
   summon(kind: string, col: number, row: number): void {
     const e = this.spawnEnemy(kind, col * TILE + TILE / 2, (row + 1) * TILE - 12);
-    if (e) this.burst(e.x, e.y, 0x8a4ad0, 10);
+    if (!e) return;
+    this.summoned.push(e);
+    this.burst(e.x, e.y, 0x8a4ad0, 10);
   }
 
   async waitNoEnemies(): Promise<void> {
     const gen = this.generation;
     this.scripting = Math.max(0, this.scripting - 1);
-    while (gen === this.generation && this.enemies.some((e) => e.active && !e.dead)) await this.wait(200);
-    if (gen === this.generation) this.scripting++;
+    while (gen === this.generation && this.summoned.some((e) => e.active && !e.dead)) await this.wait(200);
+    if (gen !== this.generation) return;
+    this.summoned = [];
+    this.scripting++;
   }
 
   get roomAlive(): boolean {

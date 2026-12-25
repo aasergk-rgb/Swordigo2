@@ -34,6 +34,8 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
   leapT = 0;
   private jumpHeld = false;
   private dashing = false;
+  /** Dashing because of a double tap (it lasts until the direction is let go). */
+  private tapDash = false;
   private lastTapDir = 0;
   private lastTapTime = -1;
   private comboTimer = 0;
@@ -203,13 +205,14 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     const body = this.arcadeBody;
     for (const [btn, d] of [['left', -1], ['right', 1]] as const) {
       if (c.justDown(btn)) {
-        this.dashing = this.lastTapDir === d && now - this.lastTapTime < PLAYER.doubleTapWindow * 1000;
+        this.tapDash = this.lastTapDir === d && now - this.lastTapTime < PLAYER.doubleTapWindow * 1000;
         this.lastTapDir = d;
         this.lastTapTime = now;
       }
     }
     const dir = (c.isDown('right') ? 1 : 0) - (c.isDown('left') ? 1 : 0);
-    if (dir === 0) this.dashing = false;
+    if (dir === 0) this.tapDash = false;
+    this.dashing = dir !== 0 && (this.tapDash || c.isDown('dash'));
 
     let top = this.dashing ? PLAYER.dashSpeed : PLAYER.walkSpeed;
     if (this.attack) top *= PLAYER.attackMoveFactor;
@@ -312,7 +315,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
 
     if (!grounded && !this.inWater && c.isDown('down')) {
       this.startAttack('down', 0, null);
-    } else if (c.isDown('up')) {
+    } else if (c.aimUp) {
       this.startAttack('up', 0, SWORD.up);
     } else {
       let step = this.comboTimer > 0 ? this.lastStep + 1 : 1;
@@ -414,7 +417,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     this.arcadeBody.setVelocity(dir * PLAYER.knockbackX, PLAYER.knockbackY);
     this.knockTimer = PLAYER.knockbackTime;
     this.invuln = PLAYER.invulnTime;
-    this.dashing = false;
+    this.dashing = this.tapDash = false;
     this.attackHeld = 0;
     this.endAttack();
   }

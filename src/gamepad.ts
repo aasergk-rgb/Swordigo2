@@ -3,7 +3,7 @@ import { setInputMode } from './inputMode';
 import type { ButtonName } from './session';
 
 /** Standard-layout button numbers for each action. */
-const MAP: Record<ButtonName, number[]> = {
+const MAP: Partial<Record<ButtonName, number[]>> = {
   left: [14],
   right: [15],
   up: [12],
@@ -15,6 +15,7 @@ const MAP: Record<ButtonName, number[]> = {
   switch: [4, 5],
   ether: [6],
   menu: [8, 9],
+  dash: [10],
 };
 
 /** Buttons held on any connected pad. `switchDir` is -1 for the left shoulder. */

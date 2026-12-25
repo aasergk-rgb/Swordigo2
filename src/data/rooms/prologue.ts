@@ -72,7 +72,7 @@ export const PROLOGUE_ROOMS: RoomDef[] = [
     bg: 'forest',
     links: { '1': { to: 'village', at: '2' }, '2': { to: 'forest2', at: '1' } },
     signs: [
-      '{move} 移動（素早く2回押すとダッシュ）　{jump} ジャンプ（長押しで高く）\n{attack} 剣（続けて押すと3段斬り）　{up}+{attack} 上斬り　{up} 話す・調べる',
+      '{move} 移動　{dash} でダッシュ　{jump} ジャンプ（長押しで高く）\n{attack} 剣（続けて押すと3段斬り）　{up} + {attack} 上斬り　{interact} 話す・調べる',
       '空中で {down} + {attack} で下突き。敵に当たると跳ね返る。\n壺や草は剣で壊せる。灯貨や回復が出ることもある。',
     ],
     npcs: { A: 'sheepA' },
@@ -140,7 +140,7 @@ export const PROLOGUE_ROOMS: RoomDef[] = [
     bg: 'forestDeep',
     links: { '1': { to: 'forest2', at: '2' }, '2': { to: 'forestBoss', at: '1' } },
     signs: [
-      '灯の泉：{up} でセーブと全回復。倒れたら、最後に触れた泉からやり直す。\n{heal} で回復薬、{menu} でメニュー。',
+      '灯の泉：{interact} でセーブと全回復。倒れたら、最後に触れた泉からやり直す。\n{heal} で回復薬、{menu} でメニュー。',
       '高い所に宝箱がある……今はまだ届かない。\n（二段ジャンプを手に入れたら戻ってこよう）',
     ],
     npcs: { C: 'sheepC' },

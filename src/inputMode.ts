@@ -28,28 +28,39 @@ export function onInputMode(l: Listener): () => void {
   return () => listeners.delete(l);
 }
 
-/** Switches mode on the first real keyboard or touch input. Call once at startup. */
+/** How the keyboard is being played, which decides the names of the keys in texts. */
+export type KeyStyle = 'mouse' | 'keys' | 'arrows';
+export const keyStyle: { current: KeyStyle } = { current: 'mouse' };
+
+export function setKeyStyle(style: KeyStyle): void {
+  if (keyStyle.current === style) return;
+  keyStyle.current = style;
+  if (inputMode.current === 'keyboard') for (const l of listeners) l('keyboard');
+}
+
+/** Switches to touch wording on the first touch (see keyboard.ts and gamepad.ts for the others). */
 export function watchInputMode(): void {
-  window.addEventListener('keydown', () => setInputMode('keyboard'));
   window.addEventListener('touchstart', () => setInputMode('touch'), { passive: true });
 }
 
-export type ControlName = 'jump' | 'attack' | 'magic' | 'switch' | 'heal' | 'ether' | 'menu' | 'up' | 'down' | 'move' | 'confirm' | 'cancel';
+export type ControlName = 'jump' | 'attack' | 'magic' | 'switch' | 'heal' | 'ether' | 'menu' | 'up' | 'down' | 'move' | 'confirm' | 'cancel' | 'interact' | 'dash';
 
 const LABELS: Record<InputMode, Record<ControlName, string>> = {
   keyboard: {
-    jump: 'Z',
-    attack: 'X',
-    magic: 'C',
-    switch: 'A / S',
+    jump: 'スペース',
+    attack: '左クリック',
+    magic: '右クリック',
+    switch: 'ホイール',
     heal: 'Q',
-    ether: 'E',
+    ether: 'R',
     menu: 'Esc',
-    up: '↑',
-    down: '↓',
-    move: '← →',
-    confirm: 'Z',
-    cancel: 'X',
+    up: 'W',
+    down: 'S',
+    move: 'A / D',
+    confirm: 'Enter',
+    cancel: 'Esc',
+    interact: 'E',
+    dash: 'Shift',
   },
   gamepad: {
     jump: 'A',
@@ -64,6 +75,8 @@ const LABELS: Record<InputMode, Record<ControlName, string>> = {
     move: '← →',
     confirm: 'A',
     cancel: 'B',
+    interact: '↑',
+    dash: '同じ方向に2回',
   },
   touch: {
     jump: '［ジャンプ］',
@@ -78,16 +91,25 @@ const LABELS: Record<InputMode, Record<ControlName, string>> = {
     move: '［◀ ▶］',
     confirm: 'タップ',
     cancel: '［✕］',
+    interact: '「話す」などのボタン',
+    dash: '同じ方向に2回',
   },
 };
 
+/** Names that differ from the mouse style. */
+const STYLES: Record<KeyStyle, Partial<Record<ControlName, string>>> = {
+  mouse: {},
+  keys: { attack: 'J', magic: 'K', switch: 'V' },
+  arrows: { attack: 'X', magic: 'C', switch: 'V', up: '↑', down: '↓', move: '← →' },
+};
+
 export function label(name: ControlName, mode: InputMode = inputMode.current): string {
-  return LABELS[mode][name];
+  return (mode === 'keyboard' && STYLES[keyStyle.current][name]) || LABELS[mode][name];
 }
 
 /** Replaces {jump}, {attack}, ... with the right words for the current input mode. */
 export function fmt(text: string, mode: InputMode = inputMode.current): string {
-  return text.replace(/\{(\w+)\}/g, (m, k: string) => (k in LABELS[mode] ? LABELS[mode][k as ControlName] : m));
+  return text.replace(/\{(\w+)\}/g, (m, k: string) => (k in LABELS[mode] ? label(k as ControlName, mode) : m));
 }
 
 /** Picks a phrasing for touch or for buttons; {names} in the text become the right keys (see fmt). */

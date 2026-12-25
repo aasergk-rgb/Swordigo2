@@ -13,7 +13,7 @@ export interface Line {
  *           %  bomb wall    =  crumbling block    |  light grid (rift passes)
  *           +  gate (opened by the room's orbs)
  * Markers   @  new-game spawn     0-9  links to other rooms (on the border = walk through,
- *           inside = door, press ↑)
+ *           inside = door, press interact)
  *           F  spring of light (save)   T  warp beacon   S  sign   B  boss
  *           L  locked door (small key)  X  boss door (boss key)   *  light orb switch
  * Things    p  pot   g  grass
@@ -108,6 +108,7 @@ export interface GameApi {
   refreshRoom(): void;
   ending(): void;
   /** Hands control back to the player until every enemy in the room is gone. */
+  /** Waits until everything brought in with `summon` is beaten; the player can move meanwhile. */
   waitNoEnemies(): Promise<void>;
   readonly roomAlive: boolean;
 }

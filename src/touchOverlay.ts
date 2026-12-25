@@ -359,7 +359,7 @@ export class TouchOverlay {
           if (!c.btn || c.el.classList.contains('hidden') || c.el.classList.contains('gone')) continue;
           const b = c.el.getBoundingClientRect();
           if (x >= b.left - 6 && x <= b.right + 6 && y >= b.top - 6 && y <= b.bottom + 6) {
-            if (c.btn === 'context') t.up = true;
+            if (c.btn === 'context') t.interact = true;
             else t[c.btn] = true;
           }
         }
